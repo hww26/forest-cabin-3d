@@ -186,6 +186,7 @@ FC.Terrain.prototype.buildGround = function () {
   this.groundMat = new three.MeshStandardMaterial({
     vertexColors: true, flatShading: true, roughness: 0.97, metalness: 0
   });
+  FC.applySeason(this.groundMat, 'ground');
   this.ground = new three.Mesh(geo, this.groundMat);
   this.ground.receiveShadow = true;
   this.ground.name = 'ground';
@@ -377,6 +378,7 @@ FC.Terrain.prototype.buildGrass = function () {
     vertexColors: true, roughness: .95, metalness: 0,
     side: three.DoubleSide
   });
+  FC.applySeason(this.grassMat, 'ground');
   this.grass = new three.Mesh(geo, this.grassMat);
   this.grass.castShadow = false;      // 草不投影，省性能
   this.grass.receiveShadow = true;

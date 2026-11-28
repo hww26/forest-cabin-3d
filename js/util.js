@@ -148,6 +148,89 @@ FC.matBasic = function (hex, opacity, opts) {
 /* 每帧/切换天气时统一更新色板（改颜色不能污染缓存 → 直接改已建材质实例） */
 FC.retintAll = function (fn) { FC._matCache.forEach(m => { if (m.color) fn(m); }); };
 
+/* ============================================================
+   着色器注入链
+   ------------------------------------------------------------
+   一个问题：风动已经占用了 mat.onBeforeCompile，
+   季节染色 / 积雪又要往里塞代码，直接赋值会互相覆盖。
+   这里做一条链：后来的效果包住先前的，依次执行。
+
+   ⚠️ 必须在材质第一次渲染前调用，否则拿不到 shader 源码。
+   ============================================================ */
+FC.injectShader = function (mat, tag, fn) {
+  const prevOBC = mat.onBeforeCompile;
+  mat.onBeforeCompile = function (shader, renderer) {
+    if (prevOBC) prevOBC.call(this, shader, renderer);
+    fn(shader, renderer);
+  };
+  const prevKey = mat.customProgramCacheKey;
+  mat.customProgramCacheKey = function () {
+    return (prevKey ? prevKey.call(this) : '') + '#' + tag;
+  };
+  return mat;
+};
+
+/* ---------- 季节共享 uniform ----------
+   所有植被/地面材质引用同一批对象引用，
+   改一次值全场景一起变色，不用逐个遍历材质。
+
+   两级调色：
+     tint —— 乘性色偏（保持原有明暗层次与色块变化）
+     wash —— 目标色混洗（做"绿 → 金黄"这种跨色相的强改造）
+   ⚠️ 只有 tint 会保留低多边形的顶点色层次；只靠 wash 会把树叶糊成一块死色。 */
+FC.seasonUniforms = {
+  leaf:   { tint: { value: new THREE.Color(1, 1, 1) },
+            wash: { value: new THREE.Color('#ffffff') }, washAmt: { value: 0 } },
+  ground: { tint: { value: new THREE.Color(1, 1, 1) },
+            wash: { value: new THREE.Color('#ffffff') }, washAmt: { value: 0 } },
+  flower: { tint: { value: new THREE.Color(1, 1, 1) },
+            wash: { value: new THREE.Color('#ffffff') }, washAmt: { value: 0 } },
+  snow:   { value: 0 },
+  snowTint: { value: new THREE.Color('#eef3fa') }
+};
+
+/* 把季节染色 + 积雪注入一个材质
+   ⚠️ 依赖顶点色管线（vertexColors:true），否则 vColor 不存在 */
+FC.applySeason = function (mat, cat) {
+  const uni = FC.seasonUniforms;
+  const slot = uni[cat] || uni.leaf;
+  return FC.injectShader(mat, 'season_' + cat, function (shader) {
+    shader.uniforms.uSeasonTint = slot.tint;
+    shader.uniforms.uSeasonWash = slot.wash;
+    shader.uniforms.uSeasonWashAmt = slot.washAmt;
+    shader.uniforms.uSnow = uni.snow;
+    shader.uniforms.uSnowTint = uni.snowTint;
+    shader.vertexShader =
+      'varying float vUpY;\nvarying float vWorldY;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      [
+        '#include <begin_vertex>',
+        // ⚠️ 合并几何后已经是世界坐标，直接读 normal.y / transformed.y 即可
+        'vUpY = normal.y;',
+        'vWorldY = transformed.y;'
+      ].join('\n')
+    );
+    shader.fragmentShader =
+      'uniform vec3 uSeasonTint;\nuniform vec3 uSeasonWash;\nuniform float uSeasonWashAmt;\n' +
+      'uniform float uSnow;\nuniform vec3 uSnowTint;\n' +
+      'varying float vUpY;\nvarying float vWorldY;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      [
+        '#include <color_fragment>',
+        'diffuseColor.rgb *= uSeasonTint;',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, uSeasonWash, uSeasonWashAmt);',
+        // 朝上的面才积雪（屋顶、地面、树冠顶），立面墙不挂雪
+        'float sn = smoothstep(0.30, 0.72, vUpY) * uSnow;',
+        // 越高越冷：高处再加一层
+        'sn = clamp(sn + uSnow * smoothstep(1.6, 3.4, vWorldY) * 0.22, 0.0, 1.0);',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, uSnowTint, sn * 0.95);'
+      ].join('\n')
+    );
+  });
+};
+
 /* ---------- 合并几何工具：把一堆小物件合成单个 BufferGeometry ----------
    用于草丛 / 花海 / 碎石，把上千个 mesh 压成几个，性能提升非常明显 */
 FC.mergeGeos = function (geos) {

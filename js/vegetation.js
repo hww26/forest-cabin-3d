@@ -246,6 +246,7 @@ FC.Vegetation.prototype.buildTrees = function () {
     vertexColors: true, flatShading: true, roughness: .93, metalness: 0
   });
   FC.applyWind(this.canopyMat, 0.16, 0.85, 1.2, 13.0);
+  FC.applySeason(this.canopyMat, 'leaf');
   this.canopyMesh = new three.Mesh(FC.mergeGeos(canopies), this.canopyMat);
   this.canopyMesh.castShadow = true; this.canopyMesh.receiveShadow = true;
   this.canopyMesh.name = 'canopy';
@@ -358,6 +359,7 @@ FC.Vegetation.prototype.buildRosery = function () {
     vertexColors: true, flatShading: true, roughness: .92, metalness: 0
   });
   FC.applyWind(this.roseLeafMat, 0.075, 1.05, 0.05, 0.62);
+  FC.applySeason(this.roseLeafMat, 'ground');
   this.roseLeaves = new three.Mesh(FC.mergeGeos(bushGeos), this.roseLeafMat);
   this.roseLeaves.castShadow = true; this.roseLeaves.receiveShadow = true;
   this.group.add(this.roseLeaves);
@@ -367,6 +369,7 @@ FC.Vegetation.prototype.buildRosery = function () {
     vertexColors: true, flatShading: true, roughness: .78, metalness: 0
   });
   FC.applyWind(this.petalMat, 0.10, 1.35, 0.2, 0.85);
+  FC.applySeason(this.petalMat, 'flower');
   this.petals = new three.Mesh(FC.mergeGeos(flowerGeos), this.petalMat);
   this.petals.castShadow = true;
   this.group.add(this.petals);
@@ -462,6 +465,7 @@ FC.Vegetation.prototype.buildWeeds = function () {
     vertexColors: true, flatShading: true, roughness: .95, metalness: 0, side: three.DoubleSide
   });
   FC.applyWind(this.weedMat, 0.085, 1.25, 0.04, 0.5);
+  FC.applySeason(this.weedMat, 'ground');
   this.weeds = new three.Mesh(FC.mergeGeos(geos), this.weedMat);
   this.weeds.castShadow = true; this.weeds.receiveShadow = true;
   this.weeds.name = 'weeds';
@@ -577,6 +581,7 @@ FC.Vegetation.prototype.buildVines = function () {
     vertexColors: true, flatShading: true, roughness: .9, metalness: 0
   });
   FC.applyWind(this.vineMat, 0.045, 1.6, 0.4, 2.6);
+  FC.applySeason(this.vineMat, 'leaf');
   this.vines = new three.Mesh(FC.mergeGeos(geos), this.vineMat);
   this.vines.castShadow = true;
   this.group.add(this.vines);

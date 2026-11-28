@@ -51,7 +51,7 @@
      ③ 场景内容
      ============================================================ */
   let quality = 'mid';
-  let env, terrain, veg, cabin, creatures, godrays, audio;
+  let env, terrain, veg, cabin, creatures, godrays, audio, seasons, dayTime, mystery, postcard;
 
   const loading = { pct: 0 };
   const ldFill = document.getElementById('ldFill');
@@ -82,13 +82,30 @@
 
     // 生物
     creatures = new FC.Creatures(scene, veg, terrain, cabin, quality);
+    setLoad(84);
+
+    // 季节（植被 / 地面换季 + 飘落粒子）
+    seasons = new FC.Seasons(scene, quality);
+    seasons.setPixelRatio(renderer.getPixelRatio());
     setLoad(88);
+
+    // 时刻（连续昼夜时间轴）
+    dayTime = new FC.DayTime();
+    setLoad(90);
+
+    // 叙事彩蛋（需要民宿 / 河流 / 桥的实际坐标，所以放在最后）
+    mystery = new FC.Mystery(scene, terrain, cabin, quality);
+    setLoad(93);
 
     // 丁达尔
     godrays = new FC.GodRays(scene, {});
     godrays.setPixelRatio(renderer.getPixelRatio());
     godrays.setQuality(quality);
     setLoad(96);
+
+    // 明信片
+    postcard = new FC.Postcard(renderer, scene, camera);
+    setLoad(98);
 
     // 音效
     audio = new FC.Audio();
@@ -117,20 +134,120 @@
     weatherEl.querySelectorAll('.wbtn').forEach(b => {
       b.classList.toggle('on', b.dataset.id === id);
     });
-    // 丁达尔随天气变化
+    // 丁达尔随天气变化：强度基线交给时刻系统，这里只给色与开关
     godrays.setMood(P.rayColor, P.rayStrength, P.rayOn && raysOn);
+    dayTime._rayStrength = P.rayStrength;
     // 音效
     if (audio) audio.setWeather(id);
     // 天气联动：雨天/夜晚/黄昏自动开灯（但保留用户手动覆盖）
-    if (P.indoorOn && !userTouchedLamp) {
-      lampOn = true; syncLampUI();
-    } else if (!P.indoorOn && !userTouchedLamp) {
-      lampOn = false; syncLampUI();
+    if (!userTouchedLamp) {
+      lampOn = P.indoorOn;
+      syncLampUI();
     }
     FC.toast('已切换到「' + P.label + '」');
     // 场景标识
     document.getElementById('sScene').textContent = P.label;
   }
+
+  /* ============================================================
+     ④b UI：季节
+     ============================================================ */
+  /* ⚠️ 必须先建场景：下面的季节 / 时刻 / 收集 UI 都要读模块状态
+        （seasons.cur、dayTime.hour、mystery.total），
+         这些模块在 buildWorld() 里才被创建。 */
+  buildWorld();
+
+  const seasonEl = document.getElementById('season');
+  let currentSeason = 'summer';
+  FC.SEASONS.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = (i === 1 ? 'on' : '');
+    b.dataset.id = s.id;
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' +
+      'stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;vertical-align:-2px">' +
+      FC.SICON[s.icon] + '</svg><br>' + s.name;
+    b.addEventListener('click', () => setSeason(s.id));
+    seasonEl.appendChild(b);
+  });
+
+  function setSeason(id) {
+    currentSeason = id;
+    const S = seasons.setSeason(id);
+    if (!S) return;
+    seasonEl.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+    FC.toast('已切换到「' + S.name + '」');
+  }
+
+  /* ============================================================
+     ④c UI：时刻
+     ============================================================ */
+  const dayRange = document.getElementById('dayRange');
+  const dayClock = document.getElementById('dayClock');
+  const btnPlay = document.getElementById('btnPlay');
+  let scrubbing = false;
+
+  btnPlay.addEventListener('click', () => {
+    dayTime.setPlaying(!dayTime.playing);
+    btnPlay.textContent = dayTime.playing ? '暂停' : '播放';
+    FC.toast(dayTime.playing ? '时间流动：开' : '时间流动：已暂停');
+  });
+  // 拖动滑条 → 手动设定时刻
+  const onScrub = () => {
+    const h = parseInt(dayRange.value, 10) / 60;
+    dayTime.seek(h);
+    dayClock.textContent = dayTime.clock();
+  };
+  dayRange.addEventListener('input', () => { scrubbing = true; onScrub(); });
+  dayRange.addEventListener('change', () => {
+    scrubbing = false;
+    FC.toast('时刻：' + dayTime.clock() + ' · ' + dayTime.sample.label);
+  });
+
+  /* ============================================================
+     ④d UI：收集进度
+     ============================================================ */
+  const cList = document.getElementById('cList');
+  const cFill = document.getElementById('cFill');
+  const cFound = document.getElementById('cFound');
+  document.getElementById('cTotal').textContent = mystery.total;
+
+  FC.MYSTERIES.forEach(d => {
+    const el = document.createElement('div');
+    el.className = 'c-slot';
+    el.dataset.id = d.id;
+    el.title = d.hint;
+    el.textContent = '?';
+    cList.appendChild(el);
+  });
+
+  function syncCollectUI() {
+    cFound.textContent = mystery.count;
+    cFill.style.width = (mystery.count / mystery.total * 100) + '%';
+  }
+  syncCollectUI();
+
+  /* ---------- 故事弹窗 ---------- */
+  const storyEl = document.getElementById('story');
+  function showStory(def, count, total) {
+    document.getElementById('stIcon').textContent = def.icon;
+    document.getElementById('stTitle').textContent = def.title;
+    document.getElementById('stText').textContent = def.text;
+    document.getElementById('stCount').innerHTML =
+      '已寻回 <b>' + count + '</b> / ' + total;
+    storyEl.classList.add('show');
+  }
+  document.getElementById('stClose').addEventListener('click', () => {
+    storyEl.classList.remove('show');
+  });
+  storyEl.addEventListener('click', e => { if (e.target === storyEl) storyEl.classList.remove('show'); });
+
+  const endingEl = document.getElementById('ending');
+  function showEnding() {
+    document.getElementById('enTitle').textContent = FC.MYSTERY_ENDING.title;
+    document.getElementById('enText').textContent = FC.MYSTERY_ENDING.text;
+    endingEl.classList.add('show');
+  }
+  document.getElementById('enClose').addEventListener('click', () => endingEl.classList.remove('show'));
 
   /* ============================================================
      ⑤ UI：开关与按钮
@@ -162,6 +279,46 @@
   }
   swLamp.addEventListener('click', () => toggleLamp(true));
 
+  /* ---------- 明信片 ---------- */
+  const cardEl = document.getElementById('card');
+  const btnCard = document.getElementById('btnCard');
+  const cdStyleEl = document.getElementById('cdStyle');
+
+  function openPostcard() {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const info = {
+      title: '林间小屋',
+      sub: (FC.ENV_PRESETS[currentWeather].label) + ' · ' +
+           (FC.SEASONS.find(s => s.id === currentSeason) || { name: '' }).name,
+      poem: postcard.pickPoem(currentWeather, currentSeason, dayTime.hour),
+      date: now.getFullYear() + '.' + pad(now.getMonth() + 1) + '.' + pad(now.getDate()) +
+            '  ' + dayTime.clock(),
+      place: '北纬 38° · 林中',
+      season: currentSeason
+    };
+    postcard.info = info;
+    // 先把 UI 藏起来再截图，否则卡片会拍到面板
+    cardEl.classList.add('show');
+    postcard.grab();
+  }
+  btnCard.addEventListener('click', openPostcard);
+  document.getElementById('cdNew').addEventListener('click', () => {
+    cardEl.classList.remove('show');
+    FC.toast('请调整视角，再按「明信片」');
+  });
+  document.getElementById('cdSave').addEventListener('click', () => {
+    postcard.save(postcard.info || {});
+    FC.toast('明信片已保存');
+  });
+  cdStyleEl.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    cdStyleEl.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    postcard.setStyle(b.dataset.s);
+  });
+  cardEl.addEventListener('click', e => { if (e.target === cardEl) cardEl.classList.remove('show'); });
+
   swAudio.addEventListener('click', () => {
     const next = !audio.enabled;
     const ok = audio.setEnabled(next);
@@ -184,6 +341,7 @@
     updateSeg();
     godrays.setQuality(q);
     env.setQuality(q);
+    seasons.setQuality(q);
     FC.toast('画质：' + ({ low: '低', mid: '中', high: '高' }[q]) + '（部分设置需刷新完全生效）');
   }
   function updateSeg() {
@@ -261,7 +419,7 @@
     FC.toast(autoTour ? '自动巡游：开' : '自动巡游：关');
   });
 
-  /* ---------- 拍照 ---------- */
+  /* ---------- 拍照（快速存图，不打版式） ---------- */
   const btnShot = document.getElementById('btnShot');
   btnShot.addEventListener('click', () => {
     renderer.render(scene, camera);
@@ -306,6 +464,19 @@
         FC.toast('视角已复位');
         break;
       case 'p': btnShot.click(); break;
+      case 'z': openPostcard(); break;
+      case ' ':
+        e.preventDefault();
+        btnPlay.click();
+        break;
+      case 'q': case 'w': {
+        // Q / W 在四季之间循环
+        const ids = FC.SEASONS.map(s => s.id);
+        const i = ids.indexOf(currentSeason);
+        const nid = ids[(i + (k === 'w' ? 1 : ids.length - 1)) % ids.length];
+        setSeason(nid);
+        break;
+      }
     }
   });
 
@@ -317,16 +488,63 @@
   let downPos = null;
 
   renderer.domElement.addEventListener('pointerdown', e => {
-    downPos = { x: e.clientX, y: e.clientY };
+    downPos = { x: e.clientX, y: e.clientY, t: performance.now(), touch: e.pointerType !== 'mouse' };
   });
   renderer.domElement.addEventListener('pointerup', e => {
     if (!downPos) return;
     const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+    // 手指抖得比鼠标厉害：触摸放宽到 14px，避免"想点一下"被判成拖拽
+    const slop = downPos.touch ? 14 : 6;
+    const isTouch = downPos.touch;
     downPos = null;
-    if (moved > 6) return;                    // 拖拽不算点击
+    if (moved > slop) return;                 // 拖拽不算点击
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
+
+    /* 触摸容错：手指没有像素级精度，若正中没打中，就在一个小邻域里
+       再撒 4 个采样点 —— 旧物/交互物件的可见标记只有几十像素，
+       不这么做手机上几乎点不中。 */
+    const pickAt = (nx, ny) => {
+      pointer.x = nx; pointer.y = ny;
+      raycaster.setFromCamera(pointer, camera);
+      return { m: mystery.pick(raycaster), t: raycastTouchables() };
+    };
+    const raycastTouchables = () => {
+      if (!cabin.touchables || !cabin.touchables.length) return null;
+      const th = raycaster.intersectObjects(cabin.touchables, true);
+      if (th.length && th[0].distance < 9) return th[0].object.userData.touch || null;
+      return null;
+    };
+    let mHit = null, tHit = null;
+    if (isTouch) {
+      mHit = mystery.pick(raycaster); tHit = raycastTouchables();
+      if (!mHit && !tHit) {
+        const R = 0.045;                      // NDC 半径 ≈ 屏宽 2.2%
+        for (const [dx, dy] of [[R, 0], [-R, 0], [0, R], [0, -R], [R, R], [-R, -R]]) {
+          const r = pickAt(pointer.x + dx, pointer.y + dy);
+          if (r.m || r.t) { mHit = r.m; tHit = r.t; break; }
+        }
+        pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+        pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+      }
+    }
+
+    /* ① 旧物优先：它比"点小屋进入"更需要精确命中 */
+    const hit = mystery.pick(raycaster);
+    if (hit) {
+      const r = mystery.discover(hit);
+      if (r) {
+        showStory(r.def, r.count, r.total);
+        const slot = cList.querySelector('[data-id="' + r.def.id + '"]');
+        if (slot) { slot.classList.add('got'); slot.textContent = r.def.icon; }
+        syncCollectUI();
+        if (audio && audio.click) audio.click();
+        if (r.all) setTimeout(showEnding, 900);
+        return;
+      }
+    }
 
     if (inside) {
       // 点台灯
@@ -343,7 +561,42 @@
         return;
       }
     }
+
+    /* ② 可交互物件：壁炉添柴 / 花园浇水
+       命中代理是不可见的大包围盒，所以距离阈值放宽到 9m */
+    if (cabin.touchables && cabin.touchables.length) {
+      const th = raycaster.intersectObjects(cabin.touchables, true);
+      if (th.length && th[0].distance < 9) {
+        const id = th[0].object.userData.touch;
+        if (id) { touchObject(id); return; }
+      }
+    }
   });
+
+  /* ---------- 可交互物件的统一响应 ----------
+     小屋只改自身状态，表现层（植被 / 提示 / 音效）在这里接线，
+     避免 cabin 反向 import 植被模块。 */
+  function touchObject(id) {
+    const r = cabin.touch(id);
+    if (!r) return;
+    if (audio && audio.click) audio.click();
+
+    if (r.id === 'fire') {
+      FC.toast(r.text);
+      // 火星四溅：复用环境里的灰尘粒子给一次强脉冲会显得脏，这里只加一点暖光脉冲
+      if (cabin.fireLight) cabin.fireLight.intensity *= 1.6;
+      return;
+    }
+    if (r.id === 'water') {
+      FC.toast(r.text);
+      // 浇透之后：玫瑰花瓣在几秒内更艳（借自发光抬头实现，成本几乎为零）
+      if (veg && veg.petalMat) {
+        const s = r.strength;
+        veg.petalMat.emissiveIntensity = Math.min(0.42, (veg.petalMat.emissiveIntensity || 0) + s * 0.18);
+      }
+      return;
+    }
+  }
 
   /* ============================================================
      ⑧ 悬停时光标提示
@@ -377,11 +630,23 @@
   let ready = false;
 
   function init() {
-    buildWorld();
+    // 场景已在 UI 绑定之前建好（见 ④b 处的 buildWorld()），这里只做开场状态
     // 初始化天气（直接生效）
     env.setWeather('sunny', true);
     godrays.setMood(FC.ENV_PRESETS.sunny.rayColor, FC.ENV_PRESETS.sunny.rayStrength, true);
     document.getElementById('sScene').textContent = FC.ENV_PRESETS.sunny.label;
+
+    // 季节：默认夏（与植被原始外观一致），直接生效不做过场
+    seasons.setSeason('summer', true);
+    // 时刻：跟上当前真实钟点，给人一种"回到林子的此刻"的连续感
+    const nowH = new Date().getHours() + new Date().getMinutes() / 60;
+    // 太晚的话停在白天，避免一进来就是全黑
+    dayTime.seek(nowH >= 5 && nowH <= 20 ? nowH : 9.5);
+    dayTime._rayStrength = FC.ENV_PRESETS.sunny.rayStrength;
+    // 滑条初始位置（0~1439 分钟）
+    dayRange.value = String(Math.round(dayTime.hour * 60));
+    dayClock.textContent = dayTime.clock();
+
     cabin.doorTarget = 1.0;                    // 开场门半开，显得有人住
     ready = true;
     // 淡出加载层
@@ -401,6 +666,10 @@
     // 环境
     env.update(dt, camera);
 
+    // 时刻：推进 + 叠加到环境（必须在 env.update 之后）
+    dayTime.update(dt, env);
+    dayTime.apply(env, godrays);
+
     // 地形 / 水
     terrain.update(dt, env);
 
@@ -412,6 +681,13 @@
 
     // 生物
     creatures.update(dt, camera, env);
+
+    // 季节：换季过渡 + 飘落粒子 + 全局色调（必须在 env / dayTime 之后）
+    seasons.update(dt, env, camera);
+    seasons.applyToEnv(env);
+
+    // 叙事彩蛋：微光标记呼吸 + 远近淡出
+    mystery.update(dt, camera);
 
     // 丁达尔：光源方向同步
     godrays.update(dt, camera, env.sunDir, env.sunPos);
@@ -467,7 +743,12 @@
   // 暴露调试接口
   window.FC_APP = {
     scene, camera, renderer, controls, env, terrain, veg, cabin, creatures, godrays, audio,
+    seasons, dayTime, mystery, postcard,
     setWeather: id => setWeather(id),
-    setLamp: v => { lampOn = v; userTouchedLamp = true; syncLampUI(); }
+    setSeason: id => setSeason(id),
+    setHour: h => { dayTime.seek(h); dayClock.textContent = dayTime.clock(); dayRange.value = String(Math.round(dayTime.hour * 60)); },
+    setLamp: v => { lampOn = v; userTouchedLamp = true; syncLampUI(); },
+    touch: id => touchObject(id),
+    openCard: () => openPostcard()
   };
 })();

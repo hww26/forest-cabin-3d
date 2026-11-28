@@ -921,6 +921,66 @@ FC.Cabin.prototype.buildInterior = function () {
   this.fire.add(this.fireGlow);
   g.add(this.fire);
 
+  /* ---------- 可交互：柴堆（点一下添柴，火更旺） ----------
+     ⚠️ 用一个不可见的大包围盒做拾取代理 ——
+        柴枝本体是几根细圆柱，屏幕上只有几像素，直接点几乎点不中。 */
+  this.fireBoost = 0;                 // 0 = 常态，1 = 烧得正旺
+  this.firePile = new three.Group();
+  this.firePile.position.set(-W + 0.62, 0.10, -0.42);
+  const wp = [];
+  for (let i = 0; i < 7; i++) {
+    const lg2 = new three.CylinderGeometry(0.045, 0.05, 0.62, 5);
+    lg2.rotateZ(Math.PI / 2);
+    lg2.rotateY((rng() - .5) * 1.2);
+    FC.place(lg2, (rng() - .5) * 0.20, 0.05 + i * 0.07, (rng() - .5) * 0.20, 1, 0);
+    FC.tintGeo(lg2, i % 2 ? '#5d4231' : '#4a3529');
+    wp.push(lg2);
+  }
+  const woodMesh = new three.Mesh(FC.mergeGeos(wp), FC.matVertex({ rough: .96 }));
+  woodMesh.castShadow = true;
+  woodMesh.userData.touch = 'fire';
+  this.firePile.add(woodMesh);
+  const woodHit = new three.Mesh(
+    new THREE.BoxGeometry(0.8, 0.7, 0.8),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  woodHit.position.y = 0.25;
+  woodHit.userData.touch = 'fire';
+  this.firePile.add(woodHit);
+  g.add(this.firePile);
+
+  /* ---------- 可交互：水壶（点一下给玫瑰浇水） ---------- */
+  this.watered = 0;                   // 浇水进度 0~1
+  this.waterCan = new three.Group();
+  this.waterCan.position.set(W - 0.62, 0.10, 0.90);
+  const wc = [];
+  const canBody = new three.CylinderGeometry(0.13, 0.15, 0.30, 8);
+  canBody.translate(0, 0.15, 0);
+  FC.tintGeo(canBody, '#8d8878'); wc.push(canBody);
+  const spout = new three.CylinderGeometry(0.026, 0.038, 0.30, 5);
+  spout.rotateZ(-0.9);
+  spout.translate(0.17, 0.24, 0);
+  FC.tintGeo(spout, '#7d7868'); wc.push(spout);
+  const handle = new THREE.TorusGeometry(0.085, 0.018, 4, 8, Math.PI);
+  handle.rotateY(Math.PI / 2);
+  handle.translate(-0.14, 0.26, 0);
+  FC.tintGeo(handle, '#7d7868'); wc.push(handle);
+  const canMesh = new three.Mesh(FC.mergeGeos(wc), FC.matVertex({ rough: .6 }));
+  canMesh.castShadow = true;
+  canMesh.userData.touch = 'water';
+  this.waterCan.add(canMesh);
+  const canHit = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.6, 0.6),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  canHit.position.y = 0.2;
+  canHit.userData.touch = 'water';
+  this.waterCan.add(canHit);
+  g.add(this.waterCan);
+
+  /* 可交互物件登记表（main.js 做射线检测用） */
+  this.touchables = [this.firePile, this.waterCan];
+
   /* ---------- 书架 ---------- */
   const shG = [];
   const SHW = 1.20, SHH = 1.55, SHD = 0.32;
@@ -1338,16 +1398,33 @@ FC.Cabin.prototype.update = function (dt, env, targetLamp) {
     }
   }
 
-  /* --- 炉火：闪烁 --- */
-  const fl = 0.72 + 0.28 * Math.sin(t * 7.3) * Math.sin(t * 3.1) + 0.08 * Math.sin(t * 17.0);
+  /* --- 炉火：闪烁 + 添柴加成 --- */
+  const boost = this.fireBoost || 0;
+  const fl = (0.72 + 0.28 * Math.sin(t * 7.3) * Math.sin(t * 3.1) + 0.08 * Math.sin(t * 17.0))
+           * (1 + boost * 0.85);
   if (this.fireLight) this.fireLight.intensity = fl * (this.fireOn ? 1.15 : 0);
   if (this.fireMesh) {
     this.fireMesh.material.emissiveIntensity = fl * (this.fireOn ? 1.9 : 0);
     this.fireMesh.visible = this.fireOn;
-    const sc = 0.94 + 0.10 * Math.sin(t * 5.1);
-    this.fireMesh.scale.set(sc, 0.92 + 0.16 * Math.sin(t * 6.3), sc);
+    const sc = (0.94 + 0.10 * Math.sin(t * 5.1)) * (1 + boost * 0.22);
+    this.fireMesh.scale.set(sc, (0.92 + 0.16 * Math.sin(t * 6.3)) * (1 + boost * 0.20), sc);
   }
-  if (this.fireGlow) this.fireGlow.material.opacity = fl * (this.fireOn ? 0.72 : 0);
+  if (this.fireGlow) {
+    this.fireGlow.material.opacity = fl * (this.fireOn ? 0.72 : 0);
+    const gs = 2.6 * (1 + boost * 0.30);
+    this.fireGlow.scale.set(gs, gs * 0.77, 1);
+  }
+  // 添柴的加成会慢慢回落到常态（柴烧完了）
+  if (this.fireBoost > 0) this.fireBoost = Math.max(0, this.fireBoost - dt * 0.035);
+
+  /* --- 水壶：受击后倾一下再回正 + 浇过的土会慢慢变干 --- */
+  if (this.waterCan) {
+    const sinceT = t - (this.waterTouchT || -99);
+    const k = sinceT < 0.55 ? Math.sin(FC.clamp(sinceT / 0.55, 0, 1) * Math.PI) : 0;
+    this.waterCan.rotation.z = -k * 0.5;
+    this.waterCan.position.y = 0.10 + k * 0.06;
+  }
+  if (this.watered > 0) this.watered = Math.max(0, this.watered - dt * 0.012);
 
   /* --- 烟囱冒烟 --- */
   if (this.fireOn && env.cur.rain < 0.5) {
@@ -1368,6 +1445,41 @@ FC.Cabin.prototype.update = function (dt, env, targetLamp) {
       d.pivot.rotation.y = -d.side * this.doorOpen * 1.30;
     });
   }
+};
+
+/* ============================================================
+   可交互物件：点击反馈
+   ------------------------------------------------------------
+   ⚠️ 这里只改自身状态（fireBoost / watered），
+      不直接动场景里的别的模块 —— 由 main.js 读取状态后
+      再调用 vegetation / creatures 的对应表现，
+      避免 cabin 反向依赖植被模块（会造成加载顺序耦合）。
+   ============================================================ */
+FC.Cabin.prototype.touch = function (id) {
+  if (id === 'fire') {
+    // 添柴：火立刻旺起来，然后慢慢回落
+    this.fireBoost = 1;
+    if (!this.fireOn) this.fireOn = true;
+    this.fireTouchT = this.time || 0;
+    return {
+      id: 'fire',
+      text: '添了几根柴，火苗一下子窜高了',
+      strength: 1
+    };
+  }
+  if (id === 'water') {
+    // 浇水：进度累积，满了就让玫瑰重新开花
+    this.watered = FC.clamp((this.watered || 0) + 0.5, 0, 1);
+    this.waterTouchT = this.time || 0;
+    const full = this.watered >= 0.999;
+    if (full) this.watered = 1;
+    return {
+      id: 'water',
+      text: full ? '水浇透了，整片玫瑰轻轻抖了一下' : '给花浇了水，泥土颜色变深了',
+      strength: this.watered
+    };
+  }
+  return null;
 };
 
 /* ---------- 烟囱烟：GPU 粒子 ---------- */
