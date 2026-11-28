@@ -203,19 +203,25 @@
     FC.toast('时刻：' + dayTime.clock() + ' · ' + dayTime.sample.label);
   });
 
+  /* ---------- 小屋进出状态（供"进入小屋"按钮与"前往"传送共用） ---------- */
+  const btnEnter = document.getElementById('btnEnter');
+  const zoneEl = document.getElementById('zone');
+  let inside = false;
+
   /* ============================================================
-     ④d UI：收集进度
+     ④d UI：收集进度（链式）
      ============================================================ */
   const cList = document.getElementById('cList');
   const cFill = document.getElementById('cFill');
   const cFound = document.getElementById('cFound');
+  const cLead = document.getElementById('cLead');
   document.getElementById('cTotal').textContent = mystery.total;
 
   FC.MYSTERIES.forEach(d => {
     const el = document.createElement('div');
     el.className = 'c-slot';
     el.dataset.id = d.id;
-    el.title = d.hint;
+    el.title = d.placeName + '（' + d.name + '）';
     el.textContent = '?';
     cList.appendChild(el);
   });
@@ -223,21 +229,65 @@
   function syncCollectUI() {
     cFound.textContent = mystery.count;
     cFill.style.width = (mystery.count / mystery.total * 100) + '%';
+
+    /* 链式指引：面板上只把"当前该找的那件"的槽位标成 near，
+       其余的保持暗着——玩家一眼知道下一件在哪。 */
+    const lead = mystery.leadDef;
+    cList.querySelectorAll('.c-slot').forEach(el => {
+      const isLead = lead && el.dataset.id === lead.id;
+      el.classList.toggle('near', !!isLead && !el.classList.contains('got'));
+    });
+    if (cLead) {
+      cLead.innerHTML = lead
+        ? '线索指向：<b>' + lead.placeName + '</b>'
+        : '七件旧物，已全部寻回。';
+    }
+    // 同步地点按钮的"有线索"标记
+    document.querySelectorAll('#goto button[data-place]').forEach(b => {
+      const hasLead = lead && lead.place === b.dataset.place;
+      b.classList.toggle('lead', !!hasLead);
+    });
   }
   syncCollectUI();
 
-  /* ---------- 故事弹窗 ---------- */
+  /* ---------- 故事弹窗（含线索 → 传送） ---------- */
   const storyEl = document.getElementById('story');
-  function showStory(def, count, total) {
+  const stLead = document.getElementById('stLead');
+  let pendingPlace = null;
+
+  function showStory(def, count, total, next) {
     document.getElementById('stIcon').textContent = def.icon;
     document.getElementById('stTitle').textContent = def.title;
     document.getElementById('stText').textContent = def.text;
     document.getElementById('stCount').innerHTML =
       '已寻回 <b>' + count + '</b> / ' + total;
+
+    /* 线索行：告诉玩家下一件在哪个**有名字的地点**，
+       并给一个"前往"按钮直接传送过去。 */
+    if (next) {
+      pendingPlace = next.place;
+      stLead.classList.add('show');
+      stLead.innerHTML =
+        '<span class="st-lead-k">线索</span>' +
+        '<span class="st-lead-v">下一件在 · <b>' + next.placeName + '</b></span>';
+      stGo.style.display = '';
+      stGo.querySelector('span').textContent = '前往 ' + next.placeName;
+    } else {
+      pendingPlace = null;
+      stLead.classList.add('show');
+      stLead.innerHTML = '<span class="st-lead-k">线索</span>' +
+        '<span class="st-lead-v">七件已齐 —— 门外的灯，该灭了。</span>';
+      stGo.style.display = 'none';
+    }
     storyEl.classList.add('show');
   }
   document.getElementById('stClose').addEventListener('click', () => {
     storyEl.classList.remove('show');
+  });
+  const stGo = document.getElementById('stGo');
+  stGo.addEventListener('click', () => {
+    storyEl.classList.remove('show');
+    if (pendingPlace) setTimeout(() => goTo(pendingPlace), 240);
   });
   storyEl.addEventListener('click', e => { if (e.target === storyEl) storyEl.classList.remove('show'); });
 
@@ -349,9 +399,6 @@
   }
 
   /* ---------- 进入小屋 ---------- */
-  const btnEnter = document.getElementById('btnEnter');
-  const zoneEl = document.getElementById('zone');
-  let inside = false;
   let doorT = 0;
 
   // 室内与室外的相机位
@@ -377,12 +424,8 @@
     }
   }
   function exitCabin() {
-    inside = false;
-    btnEnter.querySelector('span').textContent = '进入小屋';
-    cabin.doorTarget = 1.0;
-    zoneEl.classList.remove('show');
-    if (audio) { audio.setIndoor(false); audio.step(true); }
-    document.getElementById('sScene').textContent = FC.ENV_PRESETS[currentWeather].label;
+    exitCabinQuiet();
+    if (audio) audio.step(true);
     tweenCam(new three.Vector3(6.5, 4.2, 12.5), new three.Vector3(0, 2.0, 1.4), 1.5);
     FC.toast('走出小屋');
     // 稍后把门关回
@@ -408,6 +451,110 @@
     controls.target.lerpVectors(camTween.t0, camTween.t1, e);
     if (k >= 1) camTween = null;
   }
+
+  /* ============================================================
+     ⑪ 场景传送：「前往」按钮 + 线索直达
+
+     每个落点都在 terrain.js 里用**真实坐标的引用**算出来（不是手抄数字），
+     所以以后挪动老井/秋千/栈台的位置，传送点会自动跟着走。
+     相机放在落点"外侧偏上"的位置、看向落点，进入后就是最佳观景角。
+     ============================================================ */
+  const PLACE_TITLE = {
+    cabin:  '小屋门口',
+    rosery: '玫瑰花海',
+    river:  '河边浅滩',
+    bridge: '林间拱桥',
+    well:   '老石井',
+    swing:  '林间秋千',
+    pond:   '池塘栈台',
+    sign:   '路边木牌',
+    home:   '全景'
+  };
+
+  function placeView(id) {
+    const M = mystery.byId;      // 旧物的世界坐标（已用地形校准过）
+    const itemPos = (k) => M[k] ? M[k].group.position.clone() : null;
+
+    switch (id) {
+      case 'home':
+        return { pos: HOME_POS.clone(), tgt: HOME_TGT.clone() };
+      case 'well': {
+        const W = FC.WELL, y = terrain.wellInfo ? terrain.wellInfo.y : FC.terrainHeight(W.x, W.z);
+        return { pos: new three.Vector3(W.x + 8.0, y + 3.2, W.z + 8.4),
+                 tgt: new three.Vector3(W.x, y + 0.9, W.z) };
+      }
+      case 'swing': {
+        const S = FC.SWING, y = FC.terrainHeight(S.x, S.z);
+        return { pos: new three.Vector3(S.x + 7.0, y + 3.0, S.z + 8.2),
+                 tgt: new three.Vector3(S.x, y + 1.5, S.z) };
+      }
+      case 'pond': {
+        const D = FC.DOCK, P = FC.POND;
+        // 站在栈台根部，视线顺着栈台看进水面
+        return { pos: new three.Vector3(D.x0 - 3.2, D.deckY + 2.0, D.z + 4.2),
+                 tgt: new three.Vector3(D.x1 + 1.5, D.deckY - 0.4, D.z) };
+      }
+      case 'sign': {
+        const S = FC.SIGN, y = FC.terrainHeight(S.x, S.z);
+        return { pos: new three.Vector3(S.x - 7.6, y + 3.0, S.z + 6.4),
+                 tgt: new three.Vector3(S.x, y + 1.4, S.z) };
+      }
+      case 'bridge': {
+        const B = terrain.bridgeInfo;
+        if (!B) return { pos: HOME_POS.clone(), tgt: HOME_TGT.clone() };
+        // 站在近侧桥头外沿、侧后方，视线横切桥身 —— 能一眼看全拱圈与栏杆
+        return { pos: new three.Vector3(B.x - B.span * 0.58, B.deckY + 3.0, B.z + 8.2),
+                 tgt: new three.Vector3(B.x - B.span * 0.05, B.deckY + 0.75, B.z) };
+      }
+      case 'rosery': {
+        const p = itemPos('seed') || new three.Vector3(0, 0, 10.8);
+        return { pos: new three.Vector3(p.x + 8.0, p.y + 3.2, p.z + 8.6), tgt: p.clone() };
+      }
+      case 'river': {
+        const p = itemPos('stone') || new three.Vector3(24, 0, 20);
+        return { pos: new three.Vector3(p.x - 7.5, p.y + 2.6, p.z + 5.5), tgt: p.clone() };
+      }
+      case 'cabin':
+      default: {
+        const p = itemPos('letter') || new three.Vector3(2.3, 0, 4.1);
+        return { pos: new three.Vector3(p.x + 6.4, p.y + 3.0, p.z + 7.4), tgt: p.clone() };
+      }
+    }
+  }
+
+  /* 传送到某个地点：先把相机平滑推过去，再在到达后提示 */
+  let lastPlace = null;
+  function goTo(id) {
+    if (!PLACE_TITLE[id]) return;
+    // 传送到屋外时，若正在屋内先退出来
+    if (inside) exitCabinQuiet();
+    const v = placeView(id);
+    tweenCam(v.pos, v.tgt, 1.5);
+    lastPlace = id;
+    document.querySelectorAll('#goto button[data-place]').forEach(b => {
+      b.classList.toggle('on', b.dataset.place === id);
+    });
+    FC.toast('前往 · ' + PLACE_TITLE[id]);
+  }
+
+  /* 静默退出小屋（供传送复用，不弹提示、不重复 tween） */
+  function exitCabinQuiet() {
+    inside = false;
+    btnEnter.querySelector('span').textContent = '进入小屋';
+    cabin.doorTarget = 1.0;
+    zoneEl.classList.remove('show');
+    if (audio) { audio.setIndoor(false); }
+    document.getElementById('sScene').textContent = FC.ENV_PRESETS[currentWeather].label;
+  }
+
+  /* ---------- 地点传送条 UI ---------- */
+  const gotoEl = document.getElementById('goto');
+  gotoEl.addEventListener('click', e => {
+    const b = e.target.closest('button[data-place]');
+    if (b) goTo(b.dataset.place);
+  });
+  // 初始高亮"全景"
+  gotoEl.querySelector('[data-place="home"]').classList.add('on');
 
   /* ---------- 自动巡游 ---------- */
   const btnTour = document.getElementById('btnTour');
@@ -465,6 +612,19 @@
         break;
       case 'p': btnShot.click(); break;
       case 'z': openPostcard(); break;
+      case 'g': {
+        // G：在"有线索的地点"之间循环传送（优先跳到当前线索指向的地点）
+        const order = ['home', 'cabin', 'rosery', 'bridge', 'river', 'well', 'swing', 'pond', 'sign'];
+        const lead = mystery.leadDef;
+        let nxt;
+        if (lead && lead.place && lead.place !== lastPlace) nxt = lead.place;
+        else {
+          const i = order.indexOf(lastPlace);
+          nxt = order[(i + 1) % order.length];
+        }
+        goTo(nxt);
+        break;
+      }
       case ' ':
         e.preventDefault();
         btnPlay.click();
@@ -536,7 +696,7 @@
     if (hit) {
       const r = mystery.discover(hit);
       if (r) {
-        showStory(r.def, r.count, r.total);
+        showStory(r.def, r.count, r.total, r.next);
         const slot = cList.querySelector('[data-id="' + r.def.id + '"]');
         if (slot) { slot.classList.add('got'); slot.textContent = r.def.icon; }
         syncCollectUI();
@@ -749,6 +909,14 @@
     setHour: h => { dayTime.seek(h); dayClock.textContent = dayTime.clock(); dayRange.value = String(Math.round(dayTime.hour * 60)); },
     setLamp: v => { lampOn = v; userTouchedLamp = true; syncLampUI(); },
     touch: id => touchObject(id),
-    openCard: () => openPostcard()
+    openCard: () => openPostcard(),
+    goTo: id => goTo(id),
+    placeView: id => placeView(id),
+    mysteryState: () => ({
+      count: mystery.count, total: mystery.total,
+      lead: mystery.leadId, leadPlace: mystery.leadDef ? mystery.leadDef.placeName : null,
+      found: Object.keys(mystery.found)
+    }),
+    discoveryOrder: () => FC.MYSTERIES.map(d => ({ id: d.id, unlock: d.unlock, place: d.place }))
   };
 })();

@@ -1,11 +1,8 @@
 # 临时/工具文件（不发布）
-_smoke.js
+_*.js
 _check_geo.js
-_diag.js
-_probe.js
-_verify6.js
-_final.js
-_shots/
 .newver/
 _api_upload.py
+_publish.py
+_shots/
 outputs/

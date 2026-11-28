@@ -30,6 +30,43 @@ FC.riverDist = function (x, z) {   // 点到河道中心线的横向距离（河
   if (z < FC.RIVER.z0 || z > FC.RIVER.z1) return 1e9;
   return Math.abs(x - FC.RIVER.riverX(z));
 };
+
+/* ---------- 新地标：老井 / 秋千 / 池塘栈台 / 指路木牌 ----------
+   ⚠️ 这些坐标同时被三处引用，必须集中定义、只此一份：
+      1. terrain 的建造函数（把东西摆在这里）
+      2. FC.LANDMARKS → FC.blocked()（阻止树/草/蘑菇长进地标里）
+      3. main.js 的"前往"传送点（相机落位）
+   改坐标只改这里，别处不硬编码。 */
+FC.WELL  = { x: -15.5, z: -9.5 };                      // 西侧林间的老石井
+FC.SWING = { x: -16.5, z: 16.0, ry: 0.42 };            // 玫瑰园外西侧的秋千
+FC.DOCK  = { x0: 9.6, x1: 13.6, z: -20.0, deckY: -0.50, w: 1.9 };  // 池塘木栈台
+FC.SIGN  = { x: 12.8, z: 22.6 };                        // 小径尽头指路木牌
+
+/* ⚠️ 半径要盖过树冠：低模树冠半径普遍 4~6m，取 2.8 的话树照样长到井口上、
+   把地标整个埋进叶子堆里。这里按"地标本体 + 一圈观景余量"来定。 */
+FC.LANDMARKS = [
+  { x: FC.WELL.x,  z: FC.WELL.z,  r: 6.2 },   // 老井：井沿 + 辘轳 + 前置空地
+  { x: FC.SWING.x, z: FC.SWING.z, r: 7.0 },   // 秋千：要留出摆动的正面空间
+  { x: (FC.DOCK.x0 + FC.DOCK.x1) / 2, z: FC.DOCK.z, r: 6.0 },  // 栈台
+  { x: FC.SIGN.x,  z: FC.SIGN.z,  r: 4.6 }    // 木牌：小，但要留出看牌的距离
+];
+
+/* ---------- 两点之间架一根圆柱（木料/绳/柱的通用做法） ----------
+   用"朝向量"而不是手动推欧拉角，斜柱、斜撑、缆绳都能一句话摆好。 */
+FC.strut = function (arr, ax, ay, az, bx, by, bz, r, hex) {
+  const three = FC.THREE;
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-4) return null;
+  const g = new three.CylinderGeometry(r, r * 1.06, len, 6);
+  g.translate(0, len * 0.5, 0);
+  const dir = new three.Vector3(dx, dy, dz).normalize();
+  const q = new three.Quaternion().setFromUnitVectors(new three.Vector3(0, 1, 0), dir);
+  g.applyMatrix4(new three.Matrix4().compose(new three.Vector3(ax, ay, az), q, new three.Vector3(1, 1, 1)));
+  FC.tintGeo(g, hex);
+  arr.push(g);
+  return g;
+};
 FC.terrainHeight = function (x, z) {
   const r = Math.hypot(x, z);
   const flat = FC.smoothstep(17, 42, r);
@@ -39,7 +76,10 @@ FC.terrainHeight = function (x, z) {
   // 池塘
   const px = x - FC.POND.x, pz = z - FC.POND.z;
   const pd2 = px * px + pz * pz;
-  h -= FC.POND.depth * Math.exp(-pd2 / (2 * 4.6 * 4.6));
+  /* ⚠️ 凹陷半宽不能随便取大：取太大（如 7.2）会在池塘外圈形成
+     "水位以下却没有水"的浅盆地，从岸上看是一大片亮色地面，非常假。
+     这里用 5.0，让岸坡在离中心约 5m 处就收到水位附近。 */
+  h -= FC.POND.depth * Math.exp(-pd2 / (2 * 5.0 * 5.0));
   // 河道剖面：水线以内钳位出河床；水线到岸顶平滑混回自然地形（不产生峭壁）
   const rd = FC.riverDist(x, z);
   const W = FC.RIVER.halfW, B = FC.RIVER.bankW;
@@ -69,6 +109,12 @@ FC.blocked = function (x, z) {
   const pd = Math.hypot(x - FC.POND.x, z - FC.POND.z);
   if (pd < 7.6) return true;                                            // 池塘
   if (FC.riverDist(x, z) < FC.RIVER.halfW + FC.RIVER.bankW + 0.8) return true;  // 河道及岸坡
+  // 新地标：树/草/蘑菇/倒木都不许长进来（否则老井会被树穿、秋千会卡在树干上）
+  for (let i = 0; i < FC.LANDMARKS.length; i++) {
+    const L = FC.LANDMARKS[i];
+    const dx = x - L.x, dz = z - L.z;
+    if (dx * dx + dz * dz < L.r * L.r) return true;
+  }
   return false;
 };
 
@@ -107,6 +153,11 @@ FC.Terrain = function (scene, quality) {
   this.buildRiverWeeds();
   /* ---------------- 蘑菇 / 蕨类 ---------------- */
   this.buildDetails();
+  /* ---------------- 新地标：老井 / 秋千 / 栈台 / 木牌 ---------------- */
+  this.buildWell();
+  this.buildSwing();
+  this.buildDock();
+  this.buildSign();
 };
 
 /* ---------- 点到路径中心线的距离 ---------- */
@@ -442,7 +493,29 @@ FC.Terrain.prototype.buildRocks = function () {
 FC.Terrain.prototype.buildPond = function () {
   const three = FC.THREE;
   const P = FC.POND;
-  const geo = new three.CircleGeometry(P.r + 0.5, 22, 1);
+
+  /* ---------- 用水位高度反求真实岸线半径 ----------
+     ⚠️ 这是"水面看起来像水"的关键：水面圆盘必须**正好撑到岸线**。
+        硬编码半径（旧值 r+0.5）一旦和地形的凹陷不匹配，就会
+        要么埋进岸里（只露一小块），要么在岸上摊出一圈"陆上水皮"。
+        做法：沿若干方向从中心向外走，找到 terrainHeight 第一次
+        升到水位以上的半径，取这些半径的平滑值。 */
+  const WATER_Y = -0.62;
+  let sumR = 0, cnt = 0;
+  const dirs = 24;
+  for (let i = 0; i < dirs; i++) {
+    const a = (i / dirs) * Math.PI * 2;
+    const cx = Math.cos(a), cz = Math.sin(a);
+    let hit = 0;
+    for (let d = 0.6; d < 13; d += 0.2) {
+      if (FC.terrainHeight(P.x + cx * d, P.z + cz * d) >= WATER_Y) { hit = d; break; }
+    }
+    if (hit > 0) { sumR += hit; cnt++; }
+  }
+  const edgeR = cnt ? (sumR / cnt) : P.r;      // 平均岸线半径
+  const meshR = edgeR + 0.35;                   // 稍微压过岸线一点，别露出缝隙
+
+  const geo = new three.CircleGeometry(Math.max(3.4, meshR), 26, 1);
   geo.rotateX(-Math.PI / 2);
   // 边界不规则化
   const pos = geo.attributes.position;
@@ -491,21 +564,31 @@ FC.Terrain.prototype.buildPond = function () {
       varying vec3 vN;
       void main(){
         vec3 n = normalize(vN);
-        float fres = pow(1.0 - clamp(n.y, 0.0, 1.0), 2.2);
-        // 以浅水/深水色打底，按法线变化混入天光（假高光）
+        /* ⚠️ 旧写法用 pow(1-n.y, 2.2) 做菲涅尔：水面近乎水平 → n.y≈1 →
+           菲涅尔≈0 → 天光反射几乎为零，水面永远是块深色板子。
+           真水的特征恰恰相反：斜看时反光最强。这里改用"掠射角"判据，
+           保证在正常的岸上视角就能看到一层明亮天光。 */
+        vec3 V = normalize(cameraPosition - vPos);
+        float fres = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0);
         vec3 col = mix(uDeep, uShallow, clamp(n.y * 0.5 + 0.42, 0.0, 1.0));
-        col = mix(col, uSky, clamp(fres * 1.15, 0.0, 0.72));
+        // 天光：基础 0.10 打底，掠射角再叠加 —— 有"亮面"但不过曝
+        col = mix(col, uSky, clamp(0.10 + fres * 0.78, 0.0, 0.62));
+        // 细碎波光（静态也有一点点，避免整片死板）
+        float sp = sin(vPos.x * 2.3 + uTime * 0.9) * sin(vPos.z * 2.7 - uTime * 0.7);
+        col += vec3(0.035) * max(0.0, sp);
         // 雨点涟漪环
         float rip = sin(vPos.x * 5.2 + uTime * 3.0) * sin(vPos.z * 5.6 - uTime * 2.4);
         col += vec3(0.09) * max(0.0, rip) * uRain;
-        gl_FragColor = vec4(col, 0.9);
+        gl_FragColor = vec4(col, 0.92);
       }`,
     transparent: true,
     side: three.DoubleSide
   });
   this.water = new three.Mesh(geo, this.waterMat);
-  this.water.position.set(P.x, -P.depth * 0.56, P.z);
-  this.water.scale.set(1, 1, 0.86);
+  // 水位与"岸线反求"用的是同一个值，改这里要同步上面 buildPond 的 WATER_Y
+  this.water.position.set(P.x, WATER_Y, P.z);
+  // 只做轻微压扁（0.94），保留自然形状；不再大幅压成椭圆
+  this.water.scale.set(1, 1, 0.94);
   this.water.renderOrder = 1;
   this.group.add(this.water);
 };
@@ -579,9 +662,13 @@ FC.Terrain.prototype.buildRiver = function () {
       varying vec3 vN;
       void main(){
         vec3 n = normalize(vN);
-        float fres = pow(1.0 - clamp(n.y, 0.0, 1.0), 2.0);
+        /* ⚠️ 同池塘：用"掠射角"而不是 n.y 做菲涅尔，
+           否则正对河面看时天光反射为 0，河水是块死板的深色板。 */
+        vec3 V = normalize(cameraPosition - vPos);
+        float fres = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 2.6);
         vec3 col = mix(uDeep, uLite, clamp(n.y * 0.35 + 0.34, 0.0, 1.0));
-        col = mix(col, uSky, clamp(fres * 1.25, 0.0, 0.75));
+        // 天光：基础 0.10 打底 + 掠射角叠加，河面始终有"亮带"但不过曝
+        col = mix(col, uSky, clamp(0.10 + fres * 0.82, 0.0, 0.60));
 
         // 流动高光条（模拟阳光在水面拉出的亮带）
         float sparkle = sin(vPos.z * 2.2 - uTime * 3.4 + sin(vPos.x * 1.7 + uTime) * 1.4);
@@ -1043,16 +1130,311 @@ FC.Terrain.prototype.buildDetails = function () {
   }
 };
 
+/* ============================================================
+   新地标①：老石井（西侧林间）
+   井台 = 一圈立砌的石头 + 木质辘轳架，井口是真正的洞（不是贴图）。
+   ============================================================ */
+FC.Terrain.prototype.buildWell = function () {
+  const three = FC.THREE;
+  const W = FC.WELL;
+  const baseY = FC.terrainHeight(W.x, W.z);
+  const stones = [], woods = [];
+  const rng = FC.rng(5501);
+
+  const R = 1.05;                    // 井口半径
+  const WALL_H = 0.72;               // 井沿高
+  const seg = 14;
+  for (let i = 0; i < seg; i++) {
+    const a = (i / seg) * 6.28;
+    const a2 = ((i + 1) / seg) * 6.28;
+    const hh = WALL_H + (rng() - .5) * 0.10;
+    // 每块石头用一根斜向的小柱拼，得到"立砌石块"的手感
+    const mx = W.x + Math.cos(a) * R, mz = W.z + Math.sin(a) * R;
+    const bx = W.x + Math.cos(a2) * R, bz = W.z + Math.sin(a2) * R;
+    FC.strut(stones, mx, baseY, mz, bx, baseY + hh, bz, 0.17 + rng() * 0.05,
+             rng() < .5 ? '#96908a' : '#7f7a74');
+    // 再压一块盖石，边沿就不齐了
+    const g = new three.BoxGeometry(0.34, 0.12, 0.26);
+    FC.place(g, mx, baseY + hh + 0.03, mz, 1, a + rng() * 0.5);
+    FC.tintGeo(g, rng() < .5 ? '#a49d96' : '#8a847e');
+    stones.push(g);
+  }
+  // 井底：一个暗盘，往下压，从上方看是"深"
+  const bottom = new three.CircleGeometry(R * 0.94, seg);
+  bottom.rotateX(-Math.PI / 2);
+  FC.place(bottom, W.x, baseY - 1.5, W.z, 1, 0);
+  FC.tintGeo(bottom, '#14181a');
+  stones.push(bottom);
+  // 井壁内衬（从井口俯视能看到的一圈）
+  for (let i = 0; i < seg; i++) {
+    const a = (i / seg) * 6.28;
+    const g = new three.BoxGeometry(2 * Math.PI * R / seg * 0.98, 1.45, 0.08);
+    FC.place(g, W.x + Math.cos(a) * (R - 0.04), baseY - 0.75, W.z + Math.sin(a) * (R - 0.04), 1, -a + Math.PI / 2);
+    FC.tintGeo(g, i % 2 ? '#4e4a45' : '#5a554f');
+    stones.push(g);
+  }
+
+  /* --- 辘轳：两根立木 + 一根横轴 + 摇柄 + 吊桶 --- */
+  const postH = 1.62;
+  const px = [W.x - R * 0.86, W.x + R * 0.86];
+  px.forEach((x, i) => {
+    FC.strut(woods, x, baseY, W.z, x, baseY + postH, W.z, 0.085, '#6f5637');
+    // 底脚石
+    const f = new three.BoxGeometry(0.42, 0.14, 0.42);
+    FC.place(f, x, baseY + 0.07, W.z, 1, rng() * 0.4);
+    FC.tintGeo(f, '#8b857e');
+    stones.push(f);
+  });
+  // 横轴（可转，单独存起来做动画）
+  const axis = new three.Mesh(new three.CylinderGeometry(0.065, 0.065, R * 2.5, 8),
+    FC.mat('#7a5f3c', { rough: .8 }));
+  axis.rotation.z = Math.PI / 2;
+  axis.position.set(W.x, baseY + postH - 0.16, W.z);
+  axis.castShadow = true;
+  this.group.add(axis);
+  // 轴上的绳
+  const ropeMat = FC.mat('#b9a577', { rough: .95 });
+  this.wellRope = new three.Mesh(new three.CylinderGeometry(0.018, 0.018, 0.9, 5), ropeMat);
+  this.wellRope.position.set(W.x + 0.30, baseY + postH - 0.62, W.z);
+  this.group.add(this.wellRope);
+  // 吊桶
+  const bucket = new three.Mesh(new three.CylinderGeometry(0.15, 0.12, 0.26, 9, 1, true),
+    FC.matBasic('#6a5236', 1, { side: three.DoubleSide, rough: .9 }));
+  bucket.position.set(W.x + 0.30, baseY + postH - 1.02, W.z);
+  bucket.castShadow = true;
+  this.group.add(bucket);
+  this.wellBucket = bucket;
+  this.wellRopeBaseY = baseY + postH - 0.62;
+  this.wellBucketBaseY = baseY + postH - 1.02;
+
+  // 摇柄
+  FC.strut(woods, W.x + R * 0.86, baseY + postH - 0.16, W.z,
+           W.x + R * 0.86 + 0.34, baseY + postH - 0.16, W.z + 0.30, 0.045, '#6a5238');
+
+  const m = new three.Mesh(FC.mergeGeos(stones), FC.matVertex({ rough: .95 }));
+  m.castShadow = true; m.receiveShadow = true;
+  this.group.add(m);
+  const mw = new three.Mesh(FC.mergeGeos(woods), FC.matVertex({ rough: .88 }));
+  mw.castShadow = true;
+  this.group.add(mw);
+
+  this.wellAxis = axis;
+  this.wellInfo = { x: W.x, y: baseY, z: W.z };
+};
+
+/* ============================================================
+   新地标②：林间秋千（玫瑰园西侧）
+   两根斜柱 + 一根横梁 + 两块木座，绳不是直的——用两段带垂度的绳。
+   ============================================================ */
+FC.Terrain.prototype.buildSwing = function () {
+  const three = FC.THREE;
+  const S = FC.SWING;
+  const baseY = FC.terrainHeight(S.x, S.z);
+  const woods = [], ropes = [], plank = [];
+  const rng = FC.rng(5502);
+
+  const cos = Math.cos(S.ry), sin = Math.sin(S.ry);
+  // 局部 → 世界（沿 ry 旋转）
+  const W_ = (lx, lz) => [S.x + lx * cos - lz * sin, S.z + lx * sin + lz * cos];
+
+  const SPAN = 3.05;                 // 两柱间距
+  const H = 3.15;                    // 梁高
+  const A = W_(-SPAN / 2, 0);
+  const B = W_( SPAN / 2, 0);
+  const AY = FC.terrainHeight(A[0], A[1]);
+  const BY = FC.terrainHeight(B[0], B[1]);
+
+  // 斜撑成 A 字
+  [[A, AY, -1], [B, BY, 1]].forEach(([P, PY, sgn]) => {
+    const legIn = W_(sgn * (SPAN / 2 - 0.52), 0);
+    FC.strut(woods, P[0], PY, P[1], legIn[0], PY + H, legIn[1], 0.105, '#6d5436');
+    // 后拉绳（斜拉到地面后方，增加"搭起来的"结构感）
+    const back = W_(sgn * (SPAN / 2 + 0.9), 1.5);
+    FC.strut(ropes, legIn[0], PY + H - 0.12, legIn[1], back[0], FC.terrainHeight(back[0], back[1]), back[1], 0.035, '#b6a071');
+  });
+  // 横梁
+  const topA = W_(-(SPAN / 2 - 0.52), 0), topB = W_( (SPAN / 2 - 0.52), 0);
+  FC.strut(woods, topA[0], AY + H, topA[1], topB[0], BY + H, topB[1], 0.10, '#7a5f3c');
+
+  /* --- 坐板（两根绳吊着） --- */
+  const seatY = baseY + 1.02;
+  const ROPE_FROM_Y = AY + H - 0.06;
+  const seatW = 0.78, seatD = 0.30;
+  const sA = W_(-seatW / 2, 0), sB = W_( seatW / 2, 0);
+  [-1, 1].forEach(sgn => {
+    const top = W_(sgn * (seatW / 2 - 0.04), 0);
+    const bot = W_(sgn * (seatW / 2 - 0.04), 0);
+    // 绳子：从梁到坐板，带一点垂度（两段）
+    const midY = (ROPE_FROM_Y + seatY + 0.22) / 2;
+    FC.strut(ropes, top[0], ROPE_FROM_Y, top[1], bot[0], midY, bot[1], 0.026, '#c3b184');
+    FC.strut(ropes, bot[0], midY, bot[1], bot[0], seatY + 0.06, bot[1], 0.026, '#c3b184');
+  });
+  [sA, sB].forEach(P => {
+    const g = new three.BoxGeometry(seatD, 0.075, seatD);
+    FC.place(g, P[0], seatY, P[1], 1, -S.ry);
+    FC.tintGeo(g, '#8a6c46');
+    plank.push(g);
+  });
+  const g2 = new three.BoxGeometry(seatD, 0.075, seatD);
+  FC.place(g2, S.x, seatY, S.z, 1, -S.ry);
+  FC.tintGeo(g2, '#8a6c46');
+  plank.push(g2);
+  // 三块板连成一条座（横向连接木）
+  const cA = W_(-seatW / 2, 0), cB = W_( seatW / 2, 0);
+  FC.strut(plank, cA[0], seatY - 0.06, cA[1], cB[0], seatY - 0.06, cB[1], 0.035, '#7a5f3c');
+
+  const mw = new three.Mesh(FC.mergeGeos(woods), FC.matVertex({ rough: .9 }));
+  mw.castShadow = true; mw.receiveShadow = true;
+  this.group.add(mw);
+  const mr = new three.Mesh(FC.mergeGeos(ropes), FC.matVertex({ rough: .96 }));
+  mr.castShadow = true;
+  this.group.add(mr);
+  const mp = new three.Mesh(FC.mergeGeos(plank), FC.matVertex({ rough: .92 }));
+  mp.castShadow = true;
+  this.group.add(mp);
+
+  // 秋千坐板做成可动的（轻微摆动），记录基准
+  this.swingInfo = { x: S.x, z: S.z, seatY, ry: S.ry, baseY };
+  this.swingSeat = mp;
+  this.swingBaseSeatY = seatY;
+};
+
+/* ============================================================
+   新地标③：池塘木栈台（伸进水面，可以走到水上看鱼）
+   ============================================================ */
+FC.Terrain.prototype.buildDock = function () {
+  const three = FC.THREE;
+  const D = FC.DOCK;
+  const P = FC.POND;
+  const woods = [];
+  const rng = FC.rng(5503);
+
+  const zc = D.z, half = D.w / 2;
+  const x0 = D.x0, x1 = D.x1;
+  const nPlank = Math.round((x1 - x0) / 0.30);
+
+  /* --- 桥面木板：横向一条条铺 --- */
+  for (let i = 0; i < nPlank; i++) {
+    const t = i / (nPlank - 1);
+    const x = x0 + (x1 - x0) * t;
+    // 岸这头略高、水那头略低，做出"伸出去"的感觉
+    const y = D.deckY + 0.10 * (1 - t) + (rng() - .5) * 0.012;
+    const g = new three.BoxGeometry(0.26, 0.065, D.w);
+    FC.place(g, x, y, zc, 1, 0);
+    FC.tintGeo(g, i % 3 === 0 ? '#8f7248' : (i % 3 === 1 ? '#836741' : '#9a7d50'));
+    woods.push(g);
+  }
+  // 两条纵梁
+  [-1, 1].forEach(sgn => {
+    FC.strut(woods, x0, D.deckY + 0.02, zc + sgn * (half - 0.20),
+             x1, D.deckY + 0.02, zc + sgn * (half - 0.20), 0.075, '#6f5637');
+  });
+  /* --- 立柱：水里的要伸到塘底 --- */
+  const postXs = [x0 + 0.35, (x0 + x1) / 2, x1 - 0.30];
+  postXs.forEach(px => {
+    [-1, 1].forEach(sgn => {
+      const pz = zc + sgn * (half - 0.16);
+      const pTop = D.deckY + 0.02;
+      const pd = Math.hypot(px - P.x, pz - P.z);
+      // 塘底高度（跟 terrainHeight 的池底公式保持一致：exp 凹陷）
+      const bottom = FC.terrainHeight(px, pz);
+      const top = pTop - 0.12;
+      FC.strut(woods, px, Math.min(bottom - 0.05, top - 0.6), pz, px, top, pz, 0.085, '#65502f');
+    });
+  });
+  // 出水口那头加两根斜撑（视觉上"撑住伸出去的部分"）
+  [[x1 - 0.30, -1], [x1 - 0.30, 1]].forEach(([px, sgn]) => {
+    const pz = zc + sgn * (half - 0.16);
+    const mid = (x0 + x1) / 2;
+    FC.strut(woods, px, D.deckY - 0.05, pz, mid, D.deckY + 0.30, zc + sgn * (half - 0.16), 0.055, '#6a5238');
+  });
+
+  /* --- 靠岸一侧的小木阶（从岸上走下去） --- */
+  for (let s = 0; s < 3; s++) {
+    const sx = x0 - 0.34 * (s + 1);
+    const sy = FC.terrainHeight(sx, zc) + 0.06;
+    const g = new three.BoxGeometry(0.34, 0.10, D.w * 0.72);
+    FC.place(g, sx, sy, zc, 1, 0);
+    FC.tintGeo(g, '#8a6c46');
+    woods.push(g);
+  }
+
+  const mw = new three.Mesh(FC.mergeGeos(woods), FC.matVertex({ rough: .9 }));
+  mw.castShadow = true; mw.receiveShadow = true;
+  this.group.add(mw);
+
+  this.dockInfo = { x0, x1, z: zc, deckY: D.deckY + 0.10, w: D.w };
+};
+
+/* ============================================================
+   新地标④：小径尽头的指路木牌
+   一块斜插的木板，上面用钉头拼出四个方向的暗示（抽象，不写字）。
+   ============================================================ */
+FC.Terrain.prototype.buildSign = function () {
+  const three = FC.THREE;
+  const S = FC.SIGN;
+  const baseY = FC.terrainHeight(S.x, S.z);
+  const woods = [], heads = [];
+  const rng = FC.rng(5504);
+
+  // 立柱
+  FC.strut(woods, S.x, baseY, S.z, S.x, baseY + 1.72, S.z, 0.075, '#6f5637');
+  // 顶部箭头板（朝小径方向）
+  const board = new three.Mesh(new three.BoxGeometry(0.92, 0.22, 0.055), FC.mat('#8a6c46', { rough: .88 }));
+  board.position.set(S.x + 0.42, baseY + 1.48, S.z + 0.05);
+  board.rotation.z = 0.045;
+  board.rotation.y = -0.34;
+  board.castShadow = true;
+  this.group.add(board);
+  // 箭头尖（一个三角，指向东）
+  const tip = new three.Mesh(new three.ConeGeometry(0.11, 0.20, 3), FC.mat('#8a6c46', { rough: .88 }));
+  tip.position.set(S.x + 0.90, baseY + 1.48, S.z - 0.09);
+  tip.rotation.set(0, -0.34, -Math.PI / 2);
+  tip.castShadow = true;
+  this.group.add(tip);
+  // 钉头：在板上钉一排小点（暗示刻了字）
+  for (let i = 0; i < 11; i++) {
+    const t = i / 10;
+    const g = new three.SphereGeometry(0.017, 5, 4);
+    FC.place(g, S.x + 0.10 + t * 0.56, baseY + 1.48 + (rng() - .5) * 0.03, S.z + 0.085 - t * 0.06, 1, 0);
+    heads.push(g);
+  }
+  // 底部的加固斜撑
+  FC.strut(woods, S.x, baseY + 0.55, S.z, S.x + 0.30, baseY + 0.05, S.z, 0.04, '#65502f');
+
+  const mw = new three.Mesh(FC.mergeGeos(woods), FC.matVertex({ rough: .9 }));
+  mw.castShadow = true;
+  this.group.add(mw);
+  const mh = new three.Mesh(FC.mergeGeos(heads), FC.matBasic('#2a2622', 1, { rough: .5, metal: .6 }));
+  this.group.add(mh);
+
+  this.signInfo = { x: S.x, y: baseY, z: S.z };
+};
+
 /* ============================================================ */
 FC.Terrain.prototype.update = function (dt, env) {
   this.time += dt;
+
+  /* --- 昼夜判据 ---
+     ⚠️ 不能用 ambIntensity 判"白天"：各天气环境光基准差很大
+        （晴天 0.34 / 雨 0.42 / 雾 0.5 / 夜 0.33），晴天白天会被误判成夜晚，
+        水面直接全黑 —— 站在亮绿草地上看就是一潭墨。
+        改用 dayTime 写回的"有效日光强度" env.cur.sunIntensity：
+        它是唯一真正反映"此刻天有多亮"的量（白天≈2.4，夜里≈0.1）。 */
+  const sunEff = env.cur.sunIntensity;
+  const day = FC.clamp(sunEff / 1.75, 0, 1);        // 0=夜 1=白天
+  const night = 1 - day;
+
   if (this.waterMat) {
     const u = this.waterMat.uniforms;
     u.uTime.value = this.time;
     u.uRain.value = env.cur.rain;
     u.uSky.value.copy(env.cur.skyMid);
-    u.uShallow.value.set('#3d6b62').lerp(new FC.THREE.Color(env.cur.fogColor), 0.18);
-    u.uDeep.value.set(env.cur.ambIntensity > 0.55 ? '#1d3b3a' : '#131f28');
+    // 浅水：白天偏亮的青绿（能透出塘底），夜里压深
+    u.uShallow.value.set('#3d6b62').lerp(new FC.THREE.Color(env.cur.fogColor), 0.18)
+      .multiplyScalar(FC.lerp(0.42, 1.0, day));
+    // 深水：白天深青，入夜再暗一档
+    u.uDeep.value.set('#22504a').multiplyScalar(FC.lerp(0.30, 1.0, day));
   }
   if (this.riverMat) {
     const u = this.riverMat.uniforms;
@@ -1060,9 +1442,8 @@ FC.Terrain.prototype.update = function (dt, env) {
     u.uRain.value = env.cur.rain;
     u.uSky.value.copy(env.cur.skyMid);
     // 天色：白天清亮绿松石，入夜压暗
-    const night = FC.clamp(1 - env.cur.ambIntensity / 0.55, 0, 1);
-    u.uDeep.value.set('#1e4f48').lerp(new FC.THREE.Color('#0d1e20'), night * 0.85);
-    u.uLite.value.set('#63a08a').lerp(new FC.THREE.Color('#1a3032'), night * 0.8);
+    u.uDeep.value.set('#1e5a50').lerp(new FC.THREE.Color('#0b1a1c'), night * 0.88);
+    u.uLite.value.set('#6fb096').lerp(new FC.THREE.Color('#16302c'), night * 0.82);
 
     /* 黄昏（暮色）：太阳低垂、天光转暖时，河面要"接住"这片暖霞。
        判据 = 主光偏暖（r 明显大于 b）且强度中等 → 判定为黄昏/斜阳。
@@ -1090,5 +1471,25 @@ FC.Terrain.prototype.update = function (dt, env) {
       L.glow.scale.set(gs, gs, 1);
       if (L.light) L.light.intensity = f * 2.4;
     }
+  }
+
+  /* --- 水井辘轳：慢慢转，吊桶随绳上下（像是刚有人打过水） --- */
+  if (this.wellAxis && this.wellRope) {
+    const t = this.time;
+    this.wellAxis.rotation.x = t * 0.34;
+    const bob = Math.sin(t * 0.5) * 0.16;
+    this.wellRope.position.y = this.wellRopeBaseY - 0.12 + bob * 0.5;
+    this.wellRope.scale.y = 1 + bob * 0.34;
+    if (this.wellBucket) {
+      this.wellBucket.position.y = this.wellBucketBaseY + bob;
+      this.wellBucket.rotation.z = Math.sin(t * 0.5) * 0.06;
+    }
+  }
+
+  /* --- 秋千：极轻微的摆动（无风也在动一点点，说明"有人常来") --- */
+  if (this.swingSeat) {
+    const s = Math.sin(this.time * 0.62) * 0.035 + Math.sin(this.time * 1.31) * 0.012;
+    this.swingSeat.rotation.z = s;
+    this.swingSeat.position.y = this.swingBaseSeatY + Math.abs(s) * 0.10;
   }
 };

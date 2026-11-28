@@ -227,13 +227,15 @@ FC.Vegetation.prototype.buildTrees = function () {
   for (let i = 0; i < counts.birch; i++)          tryPlace('birch', 22, 70, .85);
 
   /* 近景框景大树：参考图里小屋左右两侧各有一根粗树干紧贴画面边缘，
-     这是整个构图"被森林抱住"的关键，所以这几棵要突破常规放置限制 */
+     这是整个构图"被森林抱住"的关键，所以这几棵要突破常规放置限制。
+     ⚠️ 但仍不能塞进地标里（否则老井/秋千又被这种"强制树"埋掉）。 */
   const FRAME_TREES = [
     [-8.4, 4.6, 'broad'], [8.8, 4.2, 'broad'],
     [-12.2, 10.6, 'conifer'], [12.6, 10.0, 'conifer'],
     [-6.2, 16.4, 'broad'], [6.6, 16.0, 'broad']
   ];
   FRAME_TREES.forEach(ft => {
+    if (FC.blocked(ft[0], ft[1])) return;      // 落在地标清场圈内就放弃这棵
     mkTree(ft[2], ft[0], ft[1]);
   });
 
