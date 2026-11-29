@@ -7,7 +7,8 @@
    ⑤ 树梢沙沙：高通噪声 + 随风强弱起伏（阵风时更明显）
    ⑥ 河流：双层持续水声（低涌 + 高跳），按相机到河的距离衰减
    ⑦ 室内闷响感：切换场景时整体音量/滤波变化
-   ⑧ 背景音乐：慢速弦垫 + 稀疏铃音，D 小调，遗憾而舒缓（可单独开关）
+   ⑧ 背景音乐：16 小节完整曲式的钢琴/八音盒小品，A 小调，
+      忧伤（下行叹息）又明亮（大调和弦 + 跳跃琶音），可单独开关
    ============================================================ */
 FC.Audio = function () {
   this.ctx = null;
@@ -138,20 +139,59 @@ FC.Audio.prototype.init = function () {
      ⚠️ musicGain 的**输出端**接在哪里有讲究：
         接 outFilter 会让室内低通闷音也作用在音乐上（进小屋像隔一层木板，很好听），
         但 wind/rain 那些噪声也进 outFilter，混在一起会糊。
-        所以：musicGain → musicLP → musicBus → outFilter（与风雨同一条"室内"通路）。
+        所以：musicGain → masterOut → 室内滤波 → 主输出。
      ⚠️ 初始化时 musicGain 是 0，必须由 main 在音频开启时调 setMusic(true)，
-        否则音乐永远听不见。 */
+        否则音乐永远听不见。
+
+     音色处理链（这一轮重做）：
+       musicGain ─┬──────────────────────────→ masterOut → outFilter
+                  └→ musicSend → 混响 → musicReverbGain ┘
+     · musicTone：低搁架轻轻抬一点中高频，让铃音/钢琴有"亮"，但不刺耳；
+       再削掉 60Hz 以下，避免与河流低频打架。这比原来的 1600Hz 低通"开阔"得多。
+     · 混响：程序生成一段 2.6 秒的指数衰减噪声脉冲，模拟森林/木屋的自然回声，
+       让音符之间不是干巴巴的，而是像山谷里散开 —— 忧伤感主要来自这里。 */
+  this.masterOut = ctx.createGain();
+  this.masterOut.gain.value = 1;
+  this.masterOut.connect(this.outFilter);
+
   this.musicGain = ctx.createGain();
   this.musicGain.gain.value = 0;
-  this.musicLP = ctx.createBiquadFilter();
-  this.musicLP.type = 'lowpass';
-  this.musicLP.frequency.value = 1600;
-  this.musicLP.Q.value = 0.4;
+
+  this.musicTone = ctx.createBiquadFilter();
+  this.musicTone.type = 'highshelf';
+  this.musicTone.frequency.value = 2200;
+  this.musicTone.gain.value = 2.6;
+  const musicHP = ctx.createBiquadFilter();
+  musicHP.type = 'highpass';
+  musicHP.frequency.value = 62;
+  musicHP.Q.value = 0.5;
+
   this.musicBus = ctx.createGain();
-  this.musicBus.gain.value = 0.9;
-  this.musicGain.connect(this.musicLP);
-  this.musicLP.connect(this.musicBus);
-  this.musicBus.connect(this.outFilter);
+  this.musicBus.gain.value = 0.92;
+
+  this.musicGain.connect(this.musicTone);
+  this.musicTone.connect(musicHP);
+  musicHP.connect(this.musicBus);
+  this.musicBus.connect(this.masterOut);
+
+  /* 混响支路 */
+  const rvLen = Math.floor(ctx.sampleRate * 2.6);
+  const rvBuf = ctx.createBuffer(2, rvLen, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const dd = rvBuf.getChannelData(ch);
+    for (let i = 0; i < rvLen; i++) {
+      dd[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / rvLen, 2.4);
+    }
+  }
+  this.musicSend = ctx.createGain();
+  this.musicSend.gain.value = 0.42;
+  this.musicConv = ctx.createConvolver();
+  this.musicConv.buffer = rvBuf;
+  this.musicReverbGain = ctx.createGain();
+  this.musicReverbGain.gain.value = 0.55;
+  this.musicSend.connect(this.musicConv);
+  this.musicConv.connect(this.musicReverbGain);
+  this.musicReverbGain.connect(this.masterOut);
 
   this.enabled = true;
   return true;
@@ -257,20 +297,17 @@ FC.Audio.prototype.update = function (dt) {
 
   /* ---------- 背景音乐：排期推进 ---------- */
   /* ⚠️ 排期必须在**音频整体开启**时才推进。否则关掉环境音效后，
-     和声块仍在后台不断新建振荡器（听不见但吃 CPU/显存），
+     音符仍在后台不断新建振荡器（听不见但吃 CPU），
      再打开时会一次性涌出好几秒的叠音。 */
   if (this.musicGain) {
     const want = (this.enabled && this.musicOn) ? 1 : 0;
-    this.musicGain.gain.value = FC.damp(this.musicGain.gain.value, want * 0.85, 1.6, dt);
-    this.musicTimer = (this.musicTimer === undefined) ? 0.4 : this.musicTimer;
+    this.musicGain.gain.value = FC.damp(this.musicGain.gain.value, want * 0.9, 1.6, dt);
     if (want && this.musicGain.gain.value > 0.02) {
-      this.musicTimer -= dt;
-      if (this.musicTimer <= 0) this._musicBar();
-      this.bellTimer = (this.bellTimer === undefined) ? 4.5 : this.bellTimer - dt;
-      if (this.bellTimer <= 0) {
-        this.bellTimer = FC.rand(5.5, 11.0);
-        this._musicBell();
-      }
+      this._musicPump();
+    } else if (!want) {
+      /* 关掉时把下一次排期点重置，重新打开再从当下开始 */
+      this.musicNext = 0;
+      this._musicStarted = false;
     }
   }
 };
@@ -288,98 +325,195 @@ FC.Audio.prototype.updateRiver = function () {
 };
 
 /* ============================================================
-   ⑧ 背景音乐：遗憾、舒缓
+   ⑧ 背景音乐：一首 16 小节的纯音乐小品
    ------------------------------------------------------------
-   做法完全合成，不加载任何音频文件：
-     · 弦垫：四声部（D2 / A2 / D3 / F3 / A3）用三角波起音、
-       正弦波做柔化，走一个很慢的 4 小节和声循环。
-       和声第 4 小节用 C9 → 不是回到 D，而是悬着不解决 —— 这就是"遗憾"。
-     · 铃音：从五声音阶里挑音，间隔 3~9 秒随机落一颗，
-       带 4 秒以上的衰减尾巴，像屋檐外的风铃。
-     · 整体走一条极慢的低通扫频，避免听腻。
+   为什么重写：旧版只有"一块和声垫 + 随机铃声"，没有旋律线，
+   所以听感单调、压得慌。现在改成有**曲式**的完整小品。
+
+   曲式（每小节 2.4 秒，一轮 38.4 秒）：
+     A 段（0-3 小节）i – v – VI – V   ：低回的下行叹息 —— "忧伤"
+     B 段（4-7 小节）VI – VII – i – III：上行跳跃琶音，落在大调 —— "欢快"
+     A' 段（8-11）  i – VII – VI – V  ：主歌加花，音区抬高一个八度
+     B' 段（12-15） VI – VII – i – V  ：华彩爬到最高音再回落，
+                                        最后停在属七不解决 → 无缝回 A 段
+   同一个曲式连奏三遍，每遍**换一套音色织体**，所以不单一：
+     第 1 遍：八音盒（清亮）+ 弦垫轻
+     第 2 遍：钢琴（圆润）+ 弦垫厚
+     第 3 遍：弦乐（绵长）+ 八音盒在上方加花
+   和声全部用大调色彩的和弦（F/G/C/E7），只在低音与旋律落音上
+   留小调的影子 —— 这就是"忧伤但欢快"的来源。
    ============================================================ */
+
+/* 音名 → 频率，如 'A2' / 'C#4' / 'Bb3' */
+FC._noteFreq = (function () {
+  const SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  return function (name) {
+    const m = /^([A-G])(#|b)?(-?\d)$/.exec(name);
+    if (!m) return 440;
+    const n = SEMI[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0);
+    const midi = 12 * (parseInt(m[3], 10) + 1) + n;
+    return 440 * Math.pow(2, (midi - 69) / 12);
+  };
+})();
+
+FC._MUSIC_BAR = 2.4;          // 一小节秒数（4 拍 × 0.6s）
+FC._MUSIC_SCORE = [
+  /* A 段：下行叹息 —— 忧伤（Am – Em – F – E7） */
+  { bass: 'A2', chord: ['A3', 'C4', 'E4'], mel: [[0.0, 'E5', 1.2], [1.2, 'C5', 0.6], [1.8, 'A4', 0.6]] }, // Am
+  { bass: 'E2', chord: ['G3', 'B3', 'E4'], mel: [[0.0, 'D5', 1.2], [1.2, 'B4', 0.6], [1.8, 'G4', 0.6]] }, // Em
+  { bass: 'F2', chord: ['A3', 'C4', 'F4'], mel: [[0.0, 'C5', 1.2], [1.2, 'A4', 0.6], [1.8, 'C5', 0.6]] }, // F
+  { bass: 'E2', chord: ['G#3', 'B3', 'D4'], mel: [[0.0, 'E5', 1.2], [1.2, 'D5', 0.6], [1.8, 'B4', 0.6]] }, // E7
+  /* B 段：上行跳跃 —— 欢快（F – G – Am – C） */
+  { bass: 'F2', chord: ['A3', 'C4', 'F4'], mel: [[0.0, 'F5', 0.6], [0.6, 'A5', 0.6], [1.2, 'C6', 0.6], [1.8, 'F5', 0.6]] },
+  { bass: 'G2', chord: ['B3', 'D4', 'G4'], mel: [[0.0, 'D5', 0.6], [0.6, 'G5', 0.6], [1.2, 'B5', 0.6], [1.8, 'G5', 0.6]] },
+  { bass: 'A2', chord: ['A3', 'C4', 'E4'], mel: [[0.0, 'C5', 0.6], [0.6, 'E5', 0.6], [1.2, 'A5', 1.2]] },
+  { bass: 'C3', chord: ['C4', 'E4', 'G4'], mel: [[0.0, 'G4', 0.6], [0.6, 'C5', 0.6], [1.2, 'E5', 1.2]] },
+  /* A' 段：主歌加花，整体抬高八度 */
+  { bass: 'A2', chord: ['A3', 'C4', 'E4'], mel: [[0.0, 'A5', 1.2], [1.2, 'G5', 0.6], [1.8, 'E5', 0.6]] },
+  { bass: 'G2', chord: ['B3', 'D4', 'G4'], mel: [[0.0, 'G5', 1.2], [1.2, 'F5', 0.6], [1.8, 'B4', 0.6]] },
+  { bass: 'F2', chord: ['A3', 'C4', 'F4'], mel: [[0.0, 'A5', 1.2], [1.2, 'F5', 0.6], [1.8, 'A5', 0.6]] },
+  { bass: 'E2', chord: ['G#3', 'B3', 'D4'], mel: [[0.0, 'G#5', 1.2], [1.2, 'B5', 0.6], [1.8, 'E5', 0.6]] },
+  /* B' 段：华彩，爬到最高再回落（F – G – Am – E7） */
+  { bass: 'F2', chord: ['A3', 'C4', 'F4'], mel: [[0.0, 'A5', 0.6], [0.6, 'C6', 0.6], [1.2, 'F6', 1.2]] },
+  { bass: 'G2', chord: ['B3', 'D4', 'G4'], mel: [[0.0, 'B5', 0.6], [0.6, 'D6', 0.6], [1.2, 'G6', 1.2]] },
+  { bass: 'A2', chord: ['A3', 'C4', 'E4'], mel: [[0.0, 'C6', 0.6], [0.6, 'E6', 0.6], [1.2, 'A5', 1.2]] },
+  { bass: 'E2', chord: ['G#3', 'B3', 'D4'], mel: [[0.0, 'B5', 1.2], [1.2, 'A5', 0.6], [1.8, 'G#5', 0.6]] }
+];
+
+/* 三遍织体：决定旋律音色、弦垫厚度 */
+FC._MUSIC_VOICES = [
+  { mel: 'box',     pad: 0.55, counter: 0 },   // 第 1 遍：八音盒，清亮
+  { mel: 'piano',   pad: 1.00, counter: 0 },   // 第 2 遍：钢琴，圆润厚实
+  { mel: 'strings', pad: 0.70, counter: 1 }    // 第 3 遍：弦乐 + 上方八音盒加花
+];
+
 FC.Audio.prototype.startMusic = function () {
-  /* 和声块与铃声的排期由 update() 里的计时器推进；
-     这里只保证链已建好（在 init() 里建），并落第一块。 */
   if (!this.ctx || !this.musicGain) return;
   if (!this._musicStarted) {
     this._musicStarted = true;
-    this._musicBar();
+    this._musicBarIdx = 0;
+    this.musicNext = this.ctx.currentTime + 0.12;
+    this._musicPump();
   }
 };
 
-/* ---------- 音乐：推进一个和声块（每 8 秒一块，慢得近乎静止） ---------- */
-FC.Audio.prototype._musicBar = function () {
-  const ctx = this.ctx, t = ctx.currentTime;
-  const bar = this._musicBarIdx || 0;
-  /* 四块和声：Dm → Bb → Gm → C9(悬而不决)
-     ⚠️ 最后一块不回到主和弦，是刻意的 —— 留给听众一个没落地的地方。 */
-  const NOTE = {
-    D: 146.83, F: 174.61, A: 220.00, C: 261.63, E: 329.63,
-    Bb: 116.54, G: 196.00, D3: 293.66, F3: 349.23, A2: 110.00,
-    Bb2: 233.08, D4: 587.33, F2: 87.31, G2: 98.00
-  };
-  const BARS = [
-    [NOTE.D, NOTE.A, NOTE.D3, NOTE.F3, NOTE.A2],       // Dm
-    [NOTE.Bb, NOTE.F, NOTE.Bb2, NOTE.D3, NOTE.F3],     // Bb
-    [NOTE.G, NOTE.D, NOTE.G2, NOTE.Bb2, NOTE.D3],      // Gm
-    [NOTE.D, NOTE.F, NOTE.A, NOTE.C, NOTE.E]           // Dm7/C9 悬置
-  ];
-  const notes = BARS[bar % BARS.length];
-  const dur = 8.0;
-
-  notes.forEach((f, i) => {
-    const o1 = ctx.createOscillator();
-    o1.type = 'triangle';
-    o1.frequency.value = f;
-    const o2 = ctx.createOscillator();
-    o2.type = 'sine';
-    o2.frequency.value = f * 2.003;               // 轻微失谐，产生"弦的抖动"
-    const g = ctx.createGain();
-    const peak = 0.055 * (i === 0 ? 1.15 : 1);
-    // 慢起慢落（正弦状的包络，避免任何"咔"声）
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(peak, t + 2.6);
-    g.gain.linearRampToValueAtTime(peak * 0.82, t + dur * 0.62);
-    g.gain.linearRampToValueAtTime(0.0001, t + dur + 1.4);
-    const det = ctx.createBiquadFilter();
-    det.type = 'lowpass';
-    det.frequency.value = 900 + i * 260;
-    det.Q.value = 0.6;
-    o1.connect(det); o2.connect(det); det.connect(g);
-    g.connect(this.musicBus);
-    o1.start(t); o2.start(t);
-    o1.stop(t + dur + 1.6); o2.stop(t + dur + 1.6);
-  });
-
-  this._musicBarIdx = bar + 1;
-  // 排下一块：8 秒后
-  this.musicTimer = dur;
+/* 提前 0.7 秒把后面几小节的音符排进 WebAudio 时间轴。
+   用"绝对时间"推进而不是每帧减 dt，避免掉帧累积成节奏漂移。
+   ⚠️ 若页面被切到后台（rAF 暂停）导致 musicNext 落后太多，
+      直接跳到当前时间重新开始，而不是把积压的小节一次性涌出来
+      （否则恢复瞬间会有好几秒的音符叠在一起炸响）。 */
+FC.Audio.prototype._musicPump = function () {
+  if (!this.ctx || !this.musicNext) return;
+  const now = this.ctx.currentTime;
+  if (this.musicNext < now - 0.5) {
+    this.musicNext = now + 0.05;
+    this._musicBarIdx = 0;              // 从头开始一遍，听感上像"重新起了个头"
+  }
+  let guard = 0;
+  while (this.musicNext < now + 0.7 && guard++ < 6) {
+    this._musicBar(this.musicNext, this._musicBarIdx);
+    this.musicNext += FC._MUSIC_BAR;
+    this._musicBarIdx++;
+  }
 };
 
-/* ---------- 音乐：一颗铃声（带很长的余韵） ---------- */
-FC.Audio.prototype._musicBell = function () {
-  const ctx = this.ctx, t = ctx.currentTime;
-  // 五声音阶（D F G A C）+ 八度，挑一颗
-  const PENT = [587.33, 698.46, 783.99, 880.00, 1046.50, 1174.66];
-  const f = PENT[Math.floor(Math.random() * PENT.length)];
-  const o = ctx.createOscillator();
-  o.type = 'sine';
-  o.frequency.value = f;
-  const o2 = ctx.createOscillator();      // 泛音，让铃音有金属感
-  o2.type = 'sine';
-  o2.frequency.value = f * 2.76;
+/* ---------- 单个音：一条振荡器 + 包络 ----------
+   kind：box / piano / strings / pad / bass
+   每个音的尾音都送到混响支路，音符之间自然散开。 */
+FC.Audio.prototype._voice = function (f, t, dur, level, kind) {
+  const ctx = this.ctx;
+  if (!f || !level) return;
+  const o1 = ctx.createOscillator();
+  const o2 = ctx.createOscillator();
   const g = ctx.createGain();
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.Q.value = 0.5;
+
+  let atk = 0.03, rel = 0.9, detune = 1.004, peak = 0.001;
+  switch (kind) {
+    case 'box':                       // 八音盒：快起、亮、衰减长
+      o1.type = 'sine'; o2.type = 'sine'; o2.frequency.value = f * 3.01;
+      atk = 0.006; rel = 0.85; detune = 1; peak = 0.085;
+      lp.frequency.value = Math.min(9000, f * 9);
+      break;
+    case 'piano':                     // 钢琴：圆润，泛音丰富
+      o1.type = 'triangle'; o2.type = 'sine'; o2.frequency.value = f * 2.002;
+      atk = 0.012; rel = 0.7; detune = 1.0015; peak = 0.095;
+      lp.frequency.value = Math.min(6500, f * 6.5);
+      break;
+    case 'strings':                   // 弦乐：慢起、微失谐、绵长
+      o1.type = 'triangle'; o2.type = 'sawtooth'; o2.frequency.value = f;
+      atk = 0.45; rel = 0.55; detune = 1.007; peak = 0.052;
+      lp.frequency.value = 2600;
+      break;
+    case 'pad':                       // 弦垫：更慢更轻
+      o1.type = 'triangle'; o2.type = 'sine'; o2.frequency.value = f * 2.004;
+      atk = 0.9; rel = 0.6; detune = 1.006; peak = 0.030;
+      lp.frequency.value = 2000;
+      break;
+    default:                          // 低音
+      o1.type = 'sine'; o2.type = 'triangle'; o2.frequency.value = f;
+      atk = 0.5; rel = 0.6; detune = 1.003; peak = 0.105;
+      lp.frequency.value = 900;
+      break;
+  }
+  o1.frequency.value = f;
+  if (kind !== 'box' && kind !== 'piano') o2.frequency.value = f * detune;
+
+  const T = t + dur;
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(0.030, t + 0.012);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 4.4);
-  const g2 = ctx.createGain();
-  g2.gain.setValueAtTime(0.0001, t);
-  g2.gain.linearRampToValueAtTime(0.008, t + 0.008);
-  g2.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
-  o.connect(g); o2.connect(g2); g.connect(this.musicBus); g2.connect(this.musicBus);
-  o.start(t); o2.start(t);
-  o.stop(t + 4.6); o2.stop(t + 1.8);
+  g.gain.linearRampToValueAtTime(peak, t + atk);
+  g.gain.setTargetAtTime(peak * 0.62, t + atk, Math.max(0.3, dur * 0.35));
+  g.gain.setTargetAtTime(0.0001, T, rel * 0.35);
+
+  o1.connect(lp); o2.connect(lp); lp.connect(g);
+  g.connect(this.musicBus);
+  if (this.musicSend) g.connect(this.musicSend);
+  const stopAt = T + rel + 0.4;
+  o1.start(t); o2.start(t);
+  o1.stop(stopAt); o2.stop(stopAt);
+};
+
+/* ---------- 排一个小节 ---------- */
+FC.Audio.prototype._musicBar = function (t, idx) {
+  if (!this.ctx) return;
+  const bar = FC._MUSIC_SCORE[idx % FC._MUSIC_SCORE.length];
+  const pass = Math.floor(idx / FC._MUSIC_SCORE.length) % FC._MUSIC_VOICES.length;
+  const V = FC._MUSIC_VOICES[pass];
+  const BAR = FC._MUSIC_BAR;
+  const nf = FC._noteFreq;
+
+  /* 低音：整小节铺底 */
+  this._voice(nf(bar.bass), t, BAR * 0.95, 1.0, 'bass');
+
+  /* 弦垫：整小节，厚度随织体变化 */
+  bar.chord.forEach((nm, i) => {
+    this._voice(nf(nm), t + 0.02 * i, BAR * 0.98, V.pad * (i === 0 ? 1.0 : 0.8), 'pad');
+  });
+
+  /* 旋律 */
+  bar.mel.forEach(([on, nm, dur]) => {
+    this._voice(nf(nm), t + on, dur, 1.0, V.mel);
+  });
+
+  /* 第三遍：上方八度加一朵八音盒回声，错开半拍，制造"空谷有回音" */
+  if (V.counter) {
+    bar.mel.forEach(([on, nm, dur], i) => {
+      if (i % 2 === 0) this._voice(nf(nm) * 2, t + on + 0.3, dur * 0.8, 0.45, 'box');
+    });
+  }
+};
+
+/* 兼容旧调用：以前叫 _musicBell，现在是"忽然一颗高音"，偶尔加颗露珠 */
+FC.Audio.prototype._musicBell = function () {
+  if (!this.ctx) return;
+  /* 用当前小节的调内音，避免出现不协和的音 */
+  const idx = (this._musicBarIdx || 0) % FC._MUSIC_SCORE.length;
+  const bar = FC._MUSIC_SCORE[idx];
+  const nm = bar.mel[Math.floor(Math.random() * bar.mel.length)][1];
+  const f = FC._noteFreq(nm) * 2;
+  this._voice(f, this.ctx.currentTime, 1.6, 0.35, 'box');
 };
 
 /* ---------- 单次音效 ---------- */
