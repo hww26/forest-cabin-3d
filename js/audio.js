@@ -1,5 +1,5 @@
 /* ============================================================
-   audio.js —— 环境音效（纯 WebAudio 程序合成，零外部资源）
+   audio.js —— 环境音效 + 背景音乐（纯 WebAudio 程序合成，零外部资源）
    ① 风：带通滤波的白噪声 + 慢速包络
    ② 雨：高通白噪声 + 随机"雨滴"脉冲
    ③ 炉火：低频噪声爆发 + 偶发噼啪
@@ -7,6 +7,7 @@
    ⑤ 树梢沙沙：高通噪声 + 随风强弱起伏（阵风时更明显）
    ⑥ 河流：双层持续水声（低涌 + 高跳），按相机到河的距离衰减
    ⑦ 室内闷响感：切换场景时整体音量/滤波变化
+   ⑧ 背景音乐：慢速弦垫 + 稀疏铃音，D 小调，遗憾而舒缓（可单独开关）
    ============================================================ */
 FC.Audio = function () {
   this.ctx = null;
@@ -19,6 +20,7 @@ FC.Audio = function () {
   this.birdTimer = 3;
   this.crackleTimer = 1;
   this.camDistToRiver = 99;      // 由 main 每帧更新
+  this.musicOn = true;           // 背景音乐开关（独立于环境音效）
 };
 
 FC.Audio.prototype.init = function () {
@@ -132,6 +134,25 @@ FC.Audio.prototype.init = function () {
   this.riverSrc.start();
   this.riverHiSrc.start();
 
+  /* ---------- 背景音乐：一条独立的增益链 ----------
+     ⚠️ musicGain 的**输出端**接在哪里有讲究：
+        接 outFilter 会让室内低通闷音也作用在音乐上（进小屋像隔一层木板，很好听），
+        但 wind/rain 那些噪声也进 outFilter，混在一起会糊。
+        所以：musicGain → musicLP → musicBus → outFilter（与风雨同一条"室内"通路）。
+     ⚠️ 初始化时 musicGain 是 0，必须由 main 在音频开启时调 setMusic(true)，
+        否则音乐永远听不见。 */
+  this.musicGain = ctx.createGain();
+  this.musicGain.gain.value = 0;
+  this.musicLP = ctx.createBiquadFilter();
+  this.musicLP.type = 'lowpass';
+  this.musicLP.frequency.value = 1600;
+  this.musicLP.Q.value = 0.4;
+  this.musicBus = ctx.createGain();
+  this.musicBus.gain.value = 0.9;
+  this.musicGain.connect(this.musicLP);
+  this.musicLP.connect(this.musicBus);
+  this.musicBus.connect(this.outFilter);
+
   this.enabled = true;
   return true;
 };
@@ -140,8 +161,20 @@ FC.Audio.prototype.setEnabled = function (on) {
   if (on) {
     if (!this.init()) return false;
     if (this.ctx.state === 'suspended') this.ctx.resume();
+    this.startMusic();
   }
   this.enabled = on;
+  return true;
+};
+
+/* 背景音乐单独开关（不影响风雨等环境音效） */
+FC.Audio.prototype.setMusic = function (on) {
+  this.musicOn = !!on;
+  if (on) {
+    if (!this.init()) return false;
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+    this.startMusic();
+  }
   return true;
 };
 
@@ -221,6 +254,25 @@ FC.Audio.prototype.update = function (dt) {
 
   /* 河流：按相机到河的距离调音量（近响远轻，室内隔墙衰减） */
   this.updateRiver();
+
+  /* ---------- 背景音乐：排期推进 ---------- */
+  /* ⚠️ 排期必须在**音频整体开启**时才推进。否则关掉环境音效后，
+     和声块仍在后台不断新建振荡器（听不见但吃 CPU/显存），
+     再打开时会一次性涌出好几秒的叠音。 */
+  if (this.musicGain) {
+    const want = (this.enabled && this.musicOn) ? 1 : 0;
+    this.musicGain.gain.value = FC.damp(this.musicGain.gain.value, want * 0.85, 1.6, dt);
+    this.musicTimer = (this.musicTimer === undefined) ? 0.4 : this.musicTimer;
+    if (want && this.musicGain.gain.value > 0.02) {
+      this.musicTimer -= dt;
+      if (this.musicTimer <= 0) this._musicBar();
+      this.bellTimer = (this.bellTimer === undefined) ? 4.5 : this.bellTimer - dt;
+      if (this.bellTimer <= 0) {
+        this.bellTimer = FC.rand(5.5, 11.0);
+        this._musicBell();
+      }
+    }
+  }
 };
 
 /* ---------- 河流水声随距离衰减 ---------- */
@@ -233,6 +285,101 @@ FC.Audio.prototype.updateRiver = function () {
   const t = this.ctx.currentTime;
   this.riverGain.gain.setTargetAtTime(0.10 * att * indoorMul, t, 0.4);
   this.riverHiGain.gain.setTargetAtTime(0.05 * att * indoorMul, t, 0.4);
+};
+
+/* ============================================================
+   ⑧ 背景音乐：遗憾、舒缓
+   ------------------------------------------------------------
+   做法完全合成，不加载任何音频文件：
+     · 弦垫：四声部（D2 / A2 / D3 / F3 / A3）用三角波起音、
+       正弦波做柔化，走一个很慢的 4 小节和声循环。
+       和声第 4 小节用 C9 → 不是回到 D，而是悬着不解决 —— 这就是"遗憾"。
+     · 铃音：从五声音阶里挑音，间隔 3~9 秒随机落一颗，
+       带 4 秒以上的衰减尾巴，像屋檐外的风铃。
+     · 整体走一条极慢的低通扫频，避免听腻。
+   ============================================================ */
+FC.Audio.prototype.startMusic = function () {
+  /* 和声块与铃声的排期由 update() 里的计时器推进；
+     这里只保证链已建好（在 init() 里建），并落第一块。 */
+  if (!this.ctx || !this.musicGain) return;
+  if (!this._musicStarted) {
+    this._musicStarted = true;
+    this._musicBar();
+  }
+};
+
+/* ---------- 音乐：推进一个和声块（每 8 秒一块，慢得近乎静止） ---------- */
+FC.Audio.prototype._musicBar = function () {
+  const ctx = this.ctx, t = ctx.currentTime;
+  const bar = this._musicBarIdx || 0;
+  /* 四块和声：Dm → Bb → Gm → C9(悬而不决)
+     ⚠️ 最后一块不回到主和弦，是刻意的 —— 留给听众一个没落地的地方。 */
+  const NOTE = {
+    D: 146.83, F: 174.61, A: 220.00, C: 261.63, E: 329.63,
+    Bb: 116.54, G: 196.00, D3: 293.66, F3: 349.23, A2: 110.00,
+    Bb2: 233.08, D4: 587.33, F2: 87.31, G2: 98.00
+  };
+  const BARS = [
+    [NOTE.D, NOTE.A, NOTE.D3, NOTE.F3, NOTE.A2],       // Dm
+    [NOTE.Bb, NOTE.F, NOTE.Bb2, NOTE.D3, NOTE.F3],     // Bb
+    [NOTE.G, NOTE.D, NOTE.G2, NOTE.Bb2, NOTE.D3],      // Gm
+    [NOTE.D, NOTE.F, NOTE.A, NOTE.C, NOTE.E]           // Dm7/C9 悬置
+  ];
+  const notes = BARS[bar % BARS.length];
+  const dur = 8.0;
+
+  notes.forEach((f, i) => {
+    const o1 = ctx.createOscillator();
+    o1.type = 'triangle';
+    o1.frequency.value = f;
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.value = f * 2.003;               // 轻微失谐，产生"弦的抖动"
+    const g = ctx.createGain();
+    const peak = 0.055 * (i === 0 ? 1.15 : 1);
+    // 慢起慢落（正弦状的包络，避免任何"咔"声）
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(peak, t + 2.6);
+    g.gain.linearRampToValueAtTime(peak * 0.82, t + dur * 0.62);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 1.4);
+    const det = ctx.createBiquadFilter();
+    det.type = 'lowpass';
+    det.frequency.value = 900 + i * 260;
+    det.Q.value = 0.6;
+    o1.connect(det); o2.connect(det); det.connect(g);
+    g.connect(this.musicBus);
+    o1.start(t); o2.start(t);
+    o1.stop(t + dur + 1.6); o2.stop(t + dur + 1.6);
+  });
+
+  this._musicBarIdx = bar + 1;
+  // 排下一块：8 秒后
+  this.musicTimer = dur;
+};
+
+/* ---------- 音乐：一颗铃声（带很长的余韵） ---------- */
+FC.Audio.prototype._musicBell = function () {
+  const ctx = this.ctx, t = ctx.currentTime;
+  // 五声音阶（D F G A C）+ 八度，挑一颗
+  const PENT = [587.33, 698.46, 783.99, 880.00, 1046.50, 1174.66];
+  const f = PENT[Math.floor(Math.random() * PENT.length)];
+  const o = ctx.createOscillator();
+  o.type = 'sine';
+  o.frequency.value = f;
+  const o2 = ctx.createOscillator();      // 泛音，让铃音有金属感
+  o2.type = 'sine';
+  o2.frequency.value = f * 2.76;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.030, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 4.4);
+  const g2 = ctx.createGain();
+  g2.gain.setValueAtTime(0.0001, t);
+  g2.gain.linearRampToValueAtTime(0.008, t + 0.008);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
+  o.connect(g); o2.connect(g2); g.connect(this.musicBus); g2.connect(this.musicBus);
+  o.start(t); o2.start(t);
+  o.stop(t + 4.6); o2.stop(t + 1.8);
 };
 
 /* ---------- 单次音效 ---------- */

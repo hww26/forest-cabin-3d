@@ -243,7 +243,7 @@
   function buildCollectSlots(order) {
     cList.innerHTML = '';
     order.forEach(id => {
-      const d = FC.MYSTERY_ARK.find(m => m.id === id);
+      const d = mystery.relics.find(m => m.id === id);
       if (!d) return;
       const el = document.createElement('div');
       el.className = 'c-slot';
@@ -253,7 +253,7 @@
       cList.appendChild(el);
     });
   }
-  buildCollectSlots(mystery.seasonDef ? mystery.seasonDef.order : FC.MYSTERIES.map(d => d.id));
+  buildCollectSlots(mystery.seasonDef ? mystery.seasonDef.order : mystery.relics.map(d => d.id));
 
   function syncCollectUI() {
     cFound.textContent = mystery.count;
@@ -422,8 +422,27 @@
     const ok = audio.setEnabled(next);
     if (!ok) { FC.toast('当前环境不支持音频'); return; }
     swAudio.classList.toggle('on', next);
-    if (next) audio.setWeather(currentWeather);
+    if (next) {
+      audio.setWeather(currentWeather);
+      // 环境音效打开时，把背景音乐也一起放出来（音乐开关自身为开的话）
+      if (audio.musicOn) audio.startMusic();
+    }
     FC.toast(next ? '环境音效：开' : '环境音效：关');
+  });
+
+  /* ---------- 背景音乐：可单独开关 ---------- */
+  const swMusic = document.getElementById('swMusic');
+  swMusic.addEventListener('click', () => {
+    const next = !audio.musicOn;
+    audio.setMusic(next);
+    swMusic.classList.toggle('on', next);
+    if (next && !audio.enabled) {
+      /* 音乐要出声，底层 AudioContext 必须先起来。
+         这里顺手把环境音效也打开，避免"开了音乐却没声音"的困惑。 */
+      const ok = audio.setEnabled(true);
+      if (ok) { swAudio.classList.add('on'); audio.setWeather(currentWeather); }
+    }
+    FC.toast(next ? '背景音乐：开' : '背景音乐：关');
   });
 
   /* ---------- 画质 ---------- */
@@ -520,9 +539,6 @@
   };
 
   function placeView(id) {
-    const M = mystery.byId;      // 旧物的世界坐标（已用地形校准过）
-    const itemPos = (k) => M[k] ? M[k].group.position.clone() : null;
-
     switch (id) {
       case 'home':
         return { pos: HOME_POS.clone(), tgt: HOME_TGT.clone() };
@@ -555,17 +571,17 @@
                  tgt: new three.Vector3(B.x - B.span * 0.05, B.deckY + 0.75, B.z) };
       }
       case 'rosery': {
-        const p = itemPos('seed') || new three.Vector3(0, 0, 10.8);
-        return { pos: new three.Vector3(p.x + 8.0, p.y + 3.2, p.z + 8.6), tgt: p.clone() };
+        return { pos: new three.Vector3(9.5, 3.2, 19.4),
+                 tgt: new three.Vector3(1.5, 0.6, 10.6) };
       }
       case 'river': {
-        const p = itemPos('stone') || new three.Vector3(24, 0, 20);
+        const p = mystery.spotPos('riverShore');
         return { pos: new three.Vector3(p.x - 7.5, p.y + 2.6, p.z + 5.5), tgt: p.clone() };
       }
       case 'cabin':
       default: {
-        const p = itemPos('letter') || new three.Vector3(2.3, 0, 4.1);
-        return { pos: new three.Vector3(p.x + 6.4, p.y + 3.0, p.z + 7.4), tgt: p.clone() };
+        return { pos: new three.Vector3(9.0, 3.0, 11.5),
+                 tgt: new three.Vector3(2.3, 0.6, 4.1) };
       }
     }
   }
@@ -966,6 +982,6 @@
       lead: mystery.leadId, leadPlace: mystery.leadDef ? mystery.leadDef.placeName : null,
       found: Object.keys(mystery.found)
     }),
-    discoveryOrder: () => FC.MYSTERIES.map(d => ({ id: d.id, unlock: d.unlock, place: d.place }))
+    discoveryOrder: () => mystery.relics.map(d => ({ id: d.id, unlock: d.unlock, place: d.place }))
   };
 })();

@@ -29,7 +29,10 @@ FC.Creatures = function (scene, vegetation, terrain, cabin, quality) {
   this.buildDeer();
   this.buildButterflies();
   this.buildBees();
-  if (this.quality !== 'low') this.buildAnts();
+  /* ⚠️ 蚂蚁已整体移除：用户明确要求"门前这个黑黑的一直在移动的东西取消掉"。
+     它原本是小径上的点缀，但实例缩放写成了 S.set(0.5, 0.36, 0.9)——单位是
+     **米**，于是每只"蚂蚁"接近 1 米长，在门前小径上像一队黑色石块在挪动。
+     低多边形的写实比例本来就很难做对蚂蚁，直接去掉最干净。 */
   this.buildFish();
 };
 
@@ -573,22 +576,12 @@ FC.Creatures.prototype.buildBees = function () {
 };
 
 /* ============================================================
-   ⑦ 蚂蚁（沿小径爬行，细节点缀）
+   ⑦ 蚂蚁 —— 已整体移除
+   用户明确要求"门前这个黑黑的一直在移动的东西取消掉"。
+   原因：buildAnts 里的实例缩放写成 S.set(0.5, 0.36, 0.9)，单位是**米**，
+   于是每只"蚂蚁"接近 1 米长，在小径上像一队黑色石块在挪动。
+   低多边形的写实比例很难做对蚂蚁，直接去掉最干净。
    ============================================================ */
-FC.Creatures.prototype.buildAnts = function () {
-  const three = FC.THREE;
-  const N = 14;
-  const geo = new three.SphereGeometry(1, 5, 4);
-  const mat = new three.MeshStandardMaterial({ color: new three.Color('#2a211a'), roughness: .7, flatShading: true });
-  this.antIM = new three.InstancedMesh(geo, mat, N);
-  this.antIM.instanceMatrix.setUsage(three.DynamicDrawUsage);
-  this.antIM.frustumCulled = false;
-  this.group.add(this.antIM);
-  this.antData = [];
-  for (let i = 0; i < N; i++) {
-    this.antData.push({ t: Math.random(), speed: FC.rand(0.02, 0.05), offset: FC.rand(-0.5, 0.5), dir: Math.random() < .5 ? 1 : -1 });
-  }
-};
 
 /* ============================================================
    ⑧ 鱼（河里，InstancedMesh，沿河道来回游动 + 摆尾）
@@ -683,12 +676,7 @@ FC.Creatures.prototype.update = function (dt, camera, env) {
   this.beeWings.forEach(w => { w.im.visible = beeVis > 0.05; });
   if (beeVis > 0.05) this.updBees(dt, T, beeVis);
 
-  /* ---------- 蚂蚁：雨天下班 ---------- */
-  if (this.antIM) {
-    const av = FC.clamp(1 - env.cur.rain * 2.5, 0, 1) * FC.clamp(1 - night * 1.3, 0, 1);
-    this.antIM.visible = av > 0.3;
-    if (this.antIM.visible) this.updAnts(dt, T);
-  }
+  /* ---------- 蚂蚁：已移除（见 buildAnts 注释） ---------- */
 
   /* ---------- 鱼：一直在河里（夜里游得深、看不见即可，不做下班） ---------- */
   if (this.fishIM) this.updFish(dt, T);
@@ -1108,36 +1096,7 @@ FC.Creatures.prototype.updBees = function (dt, T, vis) {
   });
 };
 
-/* ---------- 蚂蚁：沿小径爬行 ---------- */
-FC.Creatures.prototype.updAnts = function (dt, T) {
-  const three = FC.THREE;
-  const M = new three.Matrix4();
-  const Q = new three.Quaternion();
-  const S = new three.Vector3();
-  const pts = this.terrain.pathPts;
-  const total = pts.length - 1;
-
-  for (let i = 0; i < this.antData.length; i++) {
-    const a = this.antData[i];
-    a.t += dt * a.speed * a.dir;
-    // 循环
-    if (a.t > 1) a.t = 0;
-    if (a.t < 0) a.t = 1;
-    const fi = a.t * total;
-    const i0 = Math.min(total - 1, Math.floor(fi));
-    const f = fi - i0;
-    const p0 = pts[i0], p1 = pts[i0 + 1];
-    const x = p0.x + (p1.x - p0.x) * f + a.offset * Math.cos(fi * 0.9);
-    const z = p0.y + (p1.y - p0.y) * f + a.offset * Math.sin(fi * 0.9);
-    const y = FC.terrainHeight(x, z) + 0.022;
-    const yaw = Math.atan2(p1.x - p0.x, p1.y - p0.y) + (a.dir < 0 ? Math.PI : 0);
-    Q.setFromEuler(new three.Euler(0, yaw, 0));
-    S.set(0.5, 0.36, 0.9);
-    M.compose(new three.Vector3(x, y, z), Q, S);
-    this.antIM.setMatrixAt(i, M);
-  }
-  this.antIM.instanceMatrix.needsUpdate = true;
-};
+/* ---------- 蚂蚁：已移除（见上文说明） ---------- */
 
 /* ---------- 小动物受主光影响：阴影开关 ---------- */
 FC.Creatures.prototype.setQuality = function (q) {

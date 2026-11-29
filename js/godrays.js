@@ -267,6 +267,10 @@ FC.GodRays = function (scene, opts) {
 
 /* 生成柔和辉光贴图（径向渐变） */
 FC.makeGlowTexture = function () {
+  /* ⚠️ 缓存：这个贴图被灯光、火光、旧物光晕广泛复用。
+     每帧/每次重建都新建一张 canvas + texture 会泄漏显存，
+     而且换季重建信物时会一次性新建 7 张。共享一张就够。 */
+  if (FC._glowTex) return FC._glowTex;
   const S = 128;
   const cv = document.createElement('canvas');
   cv.width = cv.height = S;
@@ -281,6 +285,7 @@ FC.makeGlowTexture = function () {
   ctx.fillRect(0, 0, S, S);
   const tex = new FC.THREE.CanvasTexture(cv);
   tex.colorSpace = FC.THREE.SRGBColorSpace || undefined;
+  FC._glowTex = tex;
   return tex;
 };
 
