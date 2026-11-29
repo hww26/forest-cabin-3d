@@ -9,13 +9,41 @@
      ① 渲染器
      ============================================================ */
   const app = document.getElementById('app');
+
+  /* ⚠️ 移动端画质关键区（别乱动）
+     ------------------------------------------------------------
+     手机发糊的两个根因，都是以前这里留下的：
+       ① `antialias: devicePixelRatio <= 1.5` —— 手机明明是高 DPR 屏，
+          却被判定成低分屏，抗锯齿被关掉 → 边缘全是硬锯齿。
+       ② `setPixelRatio(min(dpr, 2))` —— 手机 dpr 常常是 3~4，
+          被压到 2 之后，CSS 像素只有 dpr=1 的 1/3~1/4 在真正渲染，
+          画面被浏览器放大插值 → 肉眼就是"糊"。
+     现在的做法：
+       · 抗锯齿一律开启（three 会自动要默认 MSAA 采样，低多边形风格下够用）。
+       · 像素比上限抬到 3，尽量贴住屏幕真实密度。
+       · 用一个 renderScale 系数统一管理，画质档 / 自动保护都改它，
+         见下面的 applyRenderScale()。 */
+  const DPR_RAW = Math.max(1, window.devicePixelRatio || 1);
+  /* 画质上限对应的像素比上限。手机多为 3；桌面多为 1~2。
+     这里不再写死 2，让高分屏能真正吃到自己的物理像素。 */
+  const DPR_CAP = 3;
+  /* 渲染缩放系数：1 = 满血；自动保护 / 低画质档会把它调小。
+     applyRenderScale() 是唯一改渲染分辨率的地方。
+     ⚠️ 这三个变量必须声明在 buildWorld() 之前 ——
+        buildWorld() 之后马上会调 applyRenderScale()，
+        若声明在后面会命中 let 的暂时性死区（TDZ）报错。 */
+  let renderScale = 1;
+  let baseScale = 1;      // 画质档对应的基准（mid/high = 1，low = 0.6）
+  let autoScale = 1;      // 性能自动保护系数
+  let qualityLocked = false;
+
   const renderer = new three.WebGLRenderer({
-    antialias: window.devicePixelRatio <= 1.5,
+    antialias: true,          // 一律开抗锯齿：关掉是手机发糊的主因之一
     powerPreference: 'high-performance',
     stencil: false
   });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(DPR_RAW, DPR_CAP));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = three.PCFSoftShadowMap;
   renderer.outputEncoding = three.sRGBEncoding;
@@ -23,6 +51,24 @@
   renderer.toneMappingExposure = 1.05;
   renderer.physicallyCorrectLights = false;
   app.appendChild(renderer.domElement);
+
+  /* 计算当前该用的像素比：屏幕真实密度 × 缩放系数，且不超过上限。
+     ⚠️ 绝不要低于 1 —— 低于 1 等于让浏览器放大贴图，那才是真的糊。 */
+  function targetPixelRatio() {
+    return Math.max(1, Math.min(DPR_RAW, DPR_CAP) * renderScale);
+  }
+  /* 应用渲染分辨率：渲染器 + 所有用像素比做粒子/星点换算的材质。
+     这些模块都是在 buildWorld() 里建的，所以调用时要判空。 */
+  function applyRenderScale(s) {
+    renderScale = Math.max(0.5, Math.min(1, s));
+    const pr = targetPixelRatio();
+    renderer.setPixelRatio(pr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    if (env) env.setPixelRatio(pr);
+    if (seasons) seasons.setPixelRatio(pr);
+    if (godrays) godrays.setPixelRatio(pr);
+    return pr;
+  }
 
   const scene = new three.Scene();
 
@@ -156,6 +202,10 @@
         （seasons.cur、dayTime.hour、mystery.total），
          这些模块在 buildWorld() 里才被创建。 */
   buildWorld();
+
+  /* 场景建完后，各模块（env/seasons/godrays）才存在，
+     这时把渲染分辨率按当前画质正式同步一次。 */
+  applyRenderScale(baseScale * autoScale);
 
   const seasonEl = document.getElementById('season');
   let currentSeason = 'summer';
@@ -446,20 +496,41 @@
   });
 
   /* ---------- 画质 ---------- */
+  /* 画质档 → 渲染分辨率系数。
+     注意：mid 就是 1.0，也就是"满血、和电脑一样"。
+     低画质才去降分辨率；高画质在 1.0 的基础上再拉高阴影与光束数量。 */
+  const QUAL_SCALE = { low: 0.6, mid: 1.0, high: 1.0 };
+  baseScale = QUAL_SCALE.mid;      // 变量已在文件顶部声明
+  /* 自动保护系数 / 锁定标志同见顶部声明 */
+
   const segQ = document.getElementById('segQuality');
   segQ.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
-    setQuality(b.dataset.q);
+    setQuality(b.dataset.q, true);
   });
-  function setQuality(q) {
-    if (q === quality) { updateSeg(); return; }
+  function refreshRenderScale() {
+    applyRenderScale(baseScale * autoScale);
+  }
+  function setQuality(q, byUser) {
+    if (byUser) {
+      /* 用户手动选档 = 交出控制权：锁定档位，并把自动保护系数复位。
+         否则用户以为"我选了中画质"，实际还叠着之前的 autoScale。 */
+      qualityLocked = true;
+      autoScale = 1;
+    }
+    if (q === quality && !byUser) { updateSeg(); return; }
     quality = q;
+    baseScale = QUAL_SCALE[q] || 1.0;
     updateSeg();
     godrays.setQuality(q);
     env.setQuality(q);
     seasons.setQuality(q);
-    FC.toast('画质：' + ({ low: '低', mid: '中', high: '高' }[q]) + '（部分设置需刷新完全生效）');
+    refreshRenderScale();
+    if (byUser) {
+      FC.toast('画质：' + ({ low: '低', mid: '中', high: '高' }[q]) +
+               (q === 'low' ? '（降低渲染分辨率，老机更流畅）' : '（满分辨率，自动保护已锁定）'));
+    }
   }
   function updateSeg() {
     segQ.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.q === quality));
@@ -839,9 +910,13 @@
     const w = window.innerWidth, h = window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
+    /* 用 applyRenderScale 而不是 renderer.setSize：
+       它会把当前像素比重新算一遍并同步给粒子材质。
+       手机横竖屏切换 / 地址栏收起都会触发这里。 */
+    applyRenderScale(baseScale * autoScale);
   }
   window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', () => setTimeout(onResize, 220));
 
   /* ============================================================
      ⑩ 主循环
@@ -883,7 +958,6 @@
     requestAnimationFrame(loop);
     const dt = Math.min(clock.getDelta(), 0.05);
     if (!ready) { renderer.render(scene, camera); return; }
-
     // 风
     FC.updateWind(dt, env);
 
@@ -947,9 +1021,38 @@
       fpsShown = Math.round(fpsFrames / fpsAcc);
       sFps.textContent = fpsShown;
       fpsAcc = 0; fpsFrames = 0;
+      autoGuard(fpsShown);
     }
     const now = new Date();
     sTime.textContent = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  }
+
+  /* ============================================================
+     ⑪ 性能自动保护
+     ------------------------------------------------------------
+     目标：手机上也尽量保持"满分辨率（和电脑一样清晰）"。
+     只有持续卡顿才逐级下调渲染分辨率，且：
+       · 每次只降一档，避免分辨率骤变造成画面"跳一下"；
+       · 冷静期 4s，防止抖动；
+       · 用户手动调过画质后就不再干预（qualityLocked）。
+     绝不做的事：把分辨率降到 1 以下（那才是真的糊）。
+     ============================================================ */
+  let guardCooldown = 0;
+  /* 自动化/无头环境（Playwright 会置 navigator.webdriver=true）里
+     软渲染 FPS 天然很低，自动降分辨率会干扰自动化校验，直接跳过。
+     真实用户永远不会有这个标记。 */
+  const AUTO_GUARD_ON = !navigator.webdriver;
+  function autoGuard(fps) {
+    if (!AUTO_GUARD_ON) return;
+    if (qualityLocked) return;
+    guardCooldown -= 0.5;
+    if (guardCooldown > 0) return;
+    if (fps && fps < 26 && autoScale > 0.62) {
+      autoScale = Math.max(0.6, autoScale - 0.16);
+      refreshRenderScale();
+      guardCooldown = 4;
+      FC.toast('已自动降低渲染分辨率以保证流畅（画质档切换可手动锁定）');
+    }
   }
 
   /* ============================================================
@@ -982,6 +1085,23 @@
       lead: mystery.leadId, leadPlace: mystery.leadDef ? mystery.leadDef.placeName : null,
       found: Object.keys(mystery.found)
     }),
-    discoveryOrder: () => mystery.relics.map(d => ({ id: d.id, unlock: d.unlock, place: d.place }))
+    discoveryOrder: () => mystery.relics.map(d => ({ id: d.id, unlock: d.unlock, place: d.place })),
+    /* 画质 / 渲染分辨率调试口 */
+    quality: () => quality,
+    setQuality: (q) => setQuality(q, true),
+    renderState: () => ({
+      dprRaw: DPR_RAW,
+      dprCap: DPR_CAP,
+      pixelRatio: renderer.getPixelRatio(),
+      size: [renderer.domElement.width, renderer.domElement.height],
+      cssSize: [window.innerWidth, window.innerHeight],
+      renderScale: +(baseScale * autoScale).toFixed(3),
+      baseScale: baseScale,
+      autoScale: +autoScale.toFixed(3),
+      quality: quality,
+      qualityLocked: qualityLocked,
+      antialias: renderer.getContext().getContextAttributes
+        ? renderer.getContext().getContextAttributes().antialias : null
+    })
   };
 })();

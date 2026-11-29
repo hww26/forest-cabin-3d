@@ -114,6 +114,8 @@
     font-family:inherit;font-size:11.5px;padding:6px 0;border-radius:7px;cursor:pointer;transition:.22s;
   }
   .seg button.on{background:rgba(255,255,255,.9);color:#171512;font-weight:600;}
+  /* 画质档下方的细说明（手机端面板太窄，会挤成竖排，见 @media 里隐藏） */
+  .q-hint{font-size:11px;color:rgba(255,255,255,.34);margin:-4px 0 10px 2px;line-height:1.5;}
   .divider{height:1px;background:rgba(255,255,255,.09);}
 
   /* ---------- 底部提示 ---------- */
@@ -363,6 +365,7 @@
     #controls .sw{transform:scale(.86);}
     #controls .row{justify-content:center;}
     #controls .seg{flex-direction:column;}
+    #controls .q-hint{display:none;}
     #hint{display:none;}
     #stats{right:12px;bottom:12px;font-size:9.5px;}
     #keys{display:none !important;}
@@ -454,12 +457,15 @@
     <button class="act primary" id="btnEnter" data-page-node-id="ferHk4XBunIQ1JNuXWMcFA"><span data-page-node-id="ppNxp3jPCZAYWwnIc8hNfg">进入小屋</span></button>
     <button class="act" id="btnTour" data-page-node-id="nYGxTjnhzXTSpHDErCoCZi"><span data-page-node-id="9atk9zvQsfgxsraoybKD3e">自动巡游</span></button>
     <div class="row" data-page-node-id="8PlsszLQq85UA8Np5o5fby">
-      <div class="lbl" data-page-node-id="EeoCDyGdzZaVQuM7WbWpRO">画质</div>
+      <div class="lbl" data-page-node-id="EeoCDyGdzZaVQuM7WbWpRO">画质<small>手机上默认也是满分辨率</small></div>
     </div>
     <div class="seg" id="segQuality" data-page-node-id="GUUqRtiJwNnex74byGgCZ4">
       <button data-q="low" data-page-node-id="gzXNTpy7C7qdodWP6ZfzH1">低</button>
       <button data-q="mid" class="on" data-page-node-id="N5NY7qYcUuMT5Kf42vvxsY">中</button>
       <button data-q="high" data-page-node-id="UKtfEL221f0OlTIqGQS7eU">高</button>
+    </div>
+    <div class="q-hint" data-page-node-id="mQHint0001">
+      清晰度不够的旧机能用「低」换流畅；切到其它档即手动锁定，自动保护不再调整
     </div>
     <div class="divider" data-page-node-id="Z0O4bAwrPMtVwB4wdFYHZr"></div>
 
