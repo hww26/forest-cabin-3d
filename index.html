@@ -272,6 +272,14 @@
   }
   .st-box h2{margin:0 0 14px;font-size:18px;font-weight:500;letter-spacing:.1em;color:#f4e8d2;}
   .st-box p{margin:0;font-size:13.5px;line-height:2;color:rgba(244,232,210,.72);letter-spacing:.02em;}
+  /* 痕迹旁注：一行小字，写这件旧物上留下的具体磨损/痕迹 */
+  .st-note{
+    display:none;margin:-6px 0 12px;padding-left:10px;
+    border-left:2px solid rgba(255,201,110,.42);
+    font-size:11.5px;line-height:1.7;letter-spacing:.03em;
+    color:rgba(255,201,110,.66);font-style:italic;
+  }
+  .st-note.show{display:block;}
   /* 线索行：找到这件之后，下一件的具体地点 */
   .st-lead{
     display:none;align-items:center;gap:10px;margin-top:18px;
@@ -480,8 +488,8 @@
   <div id="keys" class="glass" data-page-node-id="WPXhimmOxB6cJQB8TXds79">
     <div data-page-node-id="ifyUeGbKIVzorGSJ8NVpcz"><kbd data-page-node-id="LS0HZdCZaHhuJcTubYJuMS">1</kbd>~<kbd data-page-node-id="PEVD9C2RqEqvnHBtqqgMq1">5</kbd> 切换天气　<kbd data-page-node-id="83l5YCT80FmmAvV4OaeWjA">L</kbd> 室内灯　<kbd data-page-node-id="qwMunsfzPzE82zFueMPCH2">E</kbd> 进入/离开</div>
     <div data-page-node-id="P8e1bRG0DTMxhhb7mRXbsT"><kbd data-page-node-id="1yGdCgGCqV1FMBcCRAATVM">R</kbd> 光束开关　<kbd data-page-node-id="Uob8PHW9Mr8DQcDjC8F7WA">T</kbd> 自动巡游　<kbd data-page-node-id="ZwqW6G8uKPgRDG7jiYKGNP">C</kbd> 视角复位　<kbd data-page-node-id="B3wsSiZSEFKkSQ1jEB6iwO">P</kbd> 拍照</div>
-    <div><kbd>Q</kbd>/<kbd>W</kbd> 季节　<kbd>空格</kbd> 时间流动　<kbd>Z</kbd> 明信片　<kbd>G</kbd> 循迹传送</div>
-    <div style="margin-top:4px;color:rgba(255,255,255,.34)">下方地点条可直接前往任意场地</div>
+    <div><kbd>Q</kbd>/<kbd>W</kbd> 换季（四季各有独立故事线）　<kbd>空格</kbd> 时间流动　<kbd>Z</kbd> 明信片　<kbd>G</kbd> 循迹传送</div>
+    <div style="margin-top:4px;color:rgba(255,255,255,.34)">下方地点条可直接前往任意场地 · 换季会重置旧物并换一套线索</div>
   </div>
 
   <div id="zone" data-page-node-id="5v3ntM9qm2l2U5t0tlnVP0"></div>
@@ -493,6 +501,7 @@
   <div class="st-box">
     <div class="st-icon" id="stIcon">✉</div>
     <h2 id="stTitle">未寄出的信</h2>
+    <div class="st-note" id="stNote"></div>
     <p id="stText"></p>
     <div class="st-lead" id="stLead"></div>
     <div class="st-foot">
@@ -511,7 +520,7 @@
     <div class="en-line"></div>
     <h2 id="enTitle"></h2>
     <p id="enText"></p>
-    <div class="en-sign">— 林间小屋 · 全部旧物已寻回 —</div>
+    <div class="en-sign" id="enSign">— 林间小屋 · 全部旧物已寻回 —</div>
     <button class="act primary" id="enClose"><span>回到林中</span></button>
   </div>
 </div>

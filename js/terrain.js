@@ -1142,37 +1142,135 @@ FC.Terrain.prototype.buildWell = function () {
   const rng = FC.rng(5501);
 
   const R = 1.05;                    // 井口半径
-  const WALL_H = 0.72;               // 井沿高
+  const WALL_H = 0.98;               // 井圈高出地面的高度
   const seg = 14;
+
+  /* ⚠️ 关键结构认知：地面是一整块平面，"往地下挖"是看不到的
+     —— 井底、井壁、井水若都放在 baseY 以下，从井口俯视只会看到
+     绿色地面把井口糊住（实测就是这个现象）。
+     所以井必须是**立在地面之上的实心石砌圆筒**：
+       井圈：baseY → baseY+WALL_H（实心，挡光）
+       井水：baseY + 0.30（在地面以上，俯视就能看见水面）
+       井壁内侧：水面到井圈顶之间的一段深色石壁
+     这样从井口往下看 = 一圈石沿 + 一汪深色的水。 */
+  const WATER_UP = 0.30;             // 水面高出地面的量
+  const waterY = baseY + WATER_UP;
+
+  // 实体井壁：从地面立到井圈顶的实心石筒（挡住外侧石块之间的缝）
+  const core = new three.CylinderGeometry(R - 0.03, R + 0.01, WALL_H, seg, 1, true);
+  FC.place(core, W.x, baseY + WALL_H * 0.5, W.z, 1, 0);
+  FC.tintGeo(core, '#7b756e');
+  stones.push(core);
+
+  // 外侧：立砌石块（一块一块竖直贴上去，拼出手砌感）
   for (let i = 0; i < seg; i++) {
     const a = (i / seg) * 6.28;
-    const a2 = ((i + 1) / seg) * 6.28;
-    const hh = WALL_H + (rng() - .5) * 0.10;
-    // 每块石头用一根斜向的小柱拼，得到"立砌石块"的手感
-    const mx = W.x + Math.cos(a) * R, mz = W.z + Math.sin(a) * R;
-    const bx = W.x + Math.cos(a2) * R, bz = W.z + Math.sin(a2) * R;
-    FC.strut(stones, mx, baseY, mz, bx, baseY + hh, bz, 0.17 + rng() * 0.05,
-             rng() < .5 ? '#96908a' : '#7f7a74');
-    // 再压一块盖石，边沿就不齐了
-    const g = new three.BoxGeometry(0.34, 0.12, 0.26);
-    FC.place(g, mx, baseY + hh + 0.03, mz, 1, a + rng() * 0.5);
-    FC.tintGeo(g, rng() < .5 ? '#a49d96' : '#8a847e');
-    stones.push(g);
+    const hh = WALL_H * (0.72 + rng() * 0.24);
+    const mx = W.x + Math.cos(a) * (R + 0.035), mz = W.z + Math.sin(a) * (R + 0.035);
+    // ⚠️ 竖直砌块：起点与终点同一 xz，不然会斜成螺旋状
+    FC.strut(stones, mx, baseY - 0.05, mz, mx, baseY + hh, mz, 0.175 + rng() * 0.04,
+             rng() < .5 ? '#96908a' : '#837d77');
   }
-  // 井底：一个暗盘，往下压，从上方看是"深"
-  const bottom = new three.CircleGeometry(R * 0.94, seg);
-  bottom.rotateX(-Math.PI / 2);
-  FC.place(bottom, W.x, baseY - 1.5, W.z, 1, 0);
-  FC.tintGeo(bottom, '#14181a');
-  stones.push(bottom);
-  // 井壁内衬（从井口俯视能看到的一圈）
+  // 内侧：水面之下的深色石壁（井水的"盆"，让水面有依托、不悬空）
+  const innerH = (waterY + 0.10) - baseY;
   for (let i = 0; i < seg; i++) {
     const a = (i / seg) * 6.28;
-    const g = new three.BoxGeometry(2 * Math.PI * R / seg * 0.98, 1.45, 0.08);
-    FC.place(g, W.x + Math.cos(a) * (R - 0.04), baseY - 0.75, W.z + Math.sin(a) * (R - 0.04), 1, -a + Math.PI / 2);
-    FC.tintGeo(g, i % 2 ? '#4e4a45' : '#5a554f');
+    const g = new three.BoxGeometry(2 * Math.PI * (R - 0.06) / seg * 1.06, innerH, 0.09);
+    FC.place(g, W.x + Math.cos(a) * (R - 0.075), baseY + innerH * 0.5,
+             W.z + Math.sin(a) * (R - 0.075), 1, -a + Math.PI / 2);
+    FC.tintGeo(g, i % 2 ? '#30302c' : '#3a3934');
     stones.push(g);
   }
+  // 井底（水面之下的一块暗盘，防"看穿到地面"）
+  const bed = new three.CircleGeometry(R - 0.05, seg + 4, 1);
+  bed.rotateX(-Math.PI / 2);
+  FC.place(bed, W.x, baseY + 0.04, W.z, 1, 0);
+  FC.tintGeo(bed, '#24241f');
+  stones.push(bed);
+  // 井圈顶面的压顶石（把内侧板压住，形成完整的"沿"）
+  const cap = new three.TorusGeometry(R - 0.05, 0.075, 5, seg);
+  cap.rotateX(-Math.PI / 2);
+  FC.place(cap, W.x, baseY + WALL_H, W.z, 1, 0);
+  FC.tintGeo(cap, '#8d8781');
+  stones.push(cap);
+
+
+  /* ============================================================
+     井水：井底盘之上的一张圆形水面
+     ------------------------------------------------------------
+     ⚠️ 之前井里只有暗盘 + 井壁，从井口看下去是"一口干井"，
+        用户指出"井里面要有水呀，你那个井里面没有水，只有草"。
+     ⚠️ 水面不能是纯色圆盘（会像一块地垫）：照抄池塘那套
+        —— 视角相关的菲涅尔 + 涟漪，但颜色更深、更冷，
+        因为井水不见天光，只在井口有一小圈反光。
+     ⚠️ 半径比井口略小（R*0.96），贴着井壁内衬，避免穿模。
+     ============================================================ */
+  this.wellWaterY = waterY;
+  const wgeo = new three.CircleGeometry(R - 0.125, seg + 6, 1);
+  wgeo.rotateX(-Math.PI / 2);
+  // 边缘轻微不规则，别是个标准圆
+  const wpos = wgeo.attributes.position;
+  const wrng = FC.rng(5522);
+  for (let i = 0; i < wpos.count; i++) {
+    const x = wpos.getX(i), z = wpos.getZ(i);
+    const d = Math.hypot(x, z);
+    if (d > 0.1) { const k = 1 + (wrng() - .5) * 0.05; wpos.setX(i, x * k); wpos.setZ(i, z * k); }
+  }
+  wgeo.computeVertexNormals();
+
+  this.wellWaterMat = new three.ShaderMaterial({
+    uniforms: {
+      uTime:  { value: 0 },
+      uDeep:  { value: new three.Color('#0e2a2c') },
+      uLite:  { value: new three.Color('#27585c') },
+      uSky:   { value: new three.Color('#9dc6e0') },
+      uSun:   { value: 0 },
+      uRain:  { value: 0 }
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying vec3 vPos;
+      varying vec3 vN;
+      void main(){
+        vec3 p = position;
+        // 井水几乎静，只有极细小的一圈圈涟漪
+        p.y += sin(length(p.xz) * 7.0 - uTime * 1.6) * 0.010;
+        vPos = p;
+        float e = 0.18;
+        float dr = (sin(length(vec2(p.x+e,p.z)) * 7.0 - uTime*1.6)
+                  - sin(length(vec2(p.x-e,p.z)) * 7.0 - uTime*1.6)) * 0.5 / e * 0.010;
+        vN = normalize(vec3(-dr, 1.0, 0.0));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uDeep, uLite, uSky;
+      uniform float uTime, uSun, uRain;
+      varying vec3 vPos;
+      varying vec3 vN;
+      void main(){
+        vec3 n = normalize(vN);
+        // 井水：从井口俯视时是掠射角，天光在井壁上打出一小圈亮反光
+        vec3 V = normalize(cameraPosition - vPos);
+        float fres = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 2.4);
+        vec3 col = mix(uDeep, uLite, 0.42);
+        col = mix(col, uSky, clamp(0.06 + fres * 0.85, 0.0, 0.66) * (0.55 + uSun * 0.55));
+        // 极细的波光
+        float sp = sin(vPos.x * 9.0 + uTime * 1.1) * sin(vPos.z * 10.5 - uTime * 0.9);
+        col += vec3(0.03) * max(0.0, sp);
+        // 雨点
+        float rip = sin(vPos.x * 16.0 + uTime * 3.4) * sin(vPos.z * 17.0 - uTime * 2.9);
+        col += vec3(0.10) * max(0.0, rip) * uRain;
+        gl_FragColor = vec4(col, 0.94);
+      }`,
+    transparent: true,
+    side: three.DoubleSide
+  });
+  const wellWater = new three.Mesh(wgeo, this.wellWaterMat);
+  wellWater.position.set(W.x, waterY, W.z);
+  wellWater.renderOrder = 1;
+  this.group.add(wellWater);
+  this.wellWater = wellWater;
+
 
   /* --- 辘轳：两根立木 + 一根横轴 + 摇柄 + 吊桶 --- */
   const postH = 1.62;
@@ -1230,7 +1328,7 @@ FC.Terrain.prototype.buildSwing = function () {
   const three = FC.THREE;
   const S = FC.SWING;
   const baseY = FC.terrainHeight(S.x, S.z);
-  const woods = [], ropes = [], plank = [];
+  const woods = [], ropes = [], plank = [], vines = [], blooms = [];
   const rng = FC.rng(5502);
 
   const cos = Math.cos(S.ry), sin = Math.sin(S.ry);
@@ -1293,10 +1391,131 @@ FC.Terrain.prototype.buildSwing = function () {
   mp.castShadow = true;
   this.group.add(mp);
 
-  // 秋千坐板做成可动的（轻微摆动），记录基准
+  /* ============================================================
+     花藤装饰：沿两根吊绳螺旋攀上横梁，再垂到坐板
+     ------------------------------------------------------------
+     ⚠️ 用"参数曲线撒点"而不是手摆位置：沿绳子路径按 t 取点，
+        在点周围绕圈放小叶片与小花瓣，天然形成缠绕感。
+     ⚠️ 全部合并进 vines / blooms 两个网格 —— 几十上百个小几何
+        只占 1~2 个 draw call。
+     ============================================================ */
+  const vrng = FC.rng(5521);
+  const leafHex = ['#5e8f3a', '#6fa044', '#4f7d33', '#7aa84c'];
+  const bloomHex = ['#e88aa8', '#f0a8c0', '#d9728f', '#f3c0d2', '#e5b3dd'];
+
+  // 两条吊绳 + 后拉绳都缠；一条螺旋参数化
+  const vinePaths = [];
+  [-1, 1].forEach(sgn => {
+    const top = W_(sgn * (seatW / 2 - 0.04), 0);
+    vinePaths.push({
+      a: [top[0], ROPE_FROM_Y, top[1]],
+      b: [top[0], seatY + 0.10, top[1]]
+    });
+  });
+  // 横梁：沿梁走一条
+  vinePaths.push({ a: [topA[0], AY + H, topA[1]], b: [topB[0], BY + H, topB[1]] });
+
+  vinePaths.forEach((P, pi) => {
+    const ax = P.a[0], ay = P.a[1], az = P.a[2];
+    const bx = P.b[0], by = P.b[1], bz = P.b[2];
+    const len = Math.hypot(bx - ax, by - ay, bz - az);
+    const N = Math.max(10, Math.round(len * 9));
+    // 路径方向 + 一个与它垂直的"绕圈轴"
+    const dirx = (bx - ax) / len, diry = (by - ay) / len, dirz = (bz - az) / len;
+    // 随便取一个不平行向量做叉积，得到绕绳的局部坐标架
+    let ux = 0, uy = 0, uz = 1;
+    if (Math.abs(diry) > 0.9) { ux = 1; uy = 0; uz = 0; }
+    let nx = diry * uz - dirz * uy, ny = dirz * ux - dirx * uz, nz = dirx * uy - diry * ux;
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    let mx = diry * nz - dirz * ny, my = dirz * nx - dirx * nz, mz = dirx * ny - diry * nx;
+    const ml = Math.hypot(mx, my, mz) || 1; mx /= ml; my /= ml; mz /= ml;
+
+    const turns = pi === 2 ? 6 : 9;    // 横梁上圈少些
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1);
+      const cx = ax + (bx - ax) * t;
+      const cy = ay + (by - ay) * t;
+      const cz = az + (bz - az) * t;
+      const ang = t * turns * 6.283 + pi * 1.7;
+      const rad = 0.062;
+      const cA = Math.cos(ang) * rad, sA = Math.sin(ang) * rad;
+      const px = cx + nx * cA + mx * sA;
+      const py = cy + ny * cA + my * sA;
+      const pz = cz + nz * cA + mz * sA;
+
+      // 叶片：小三角片，朝向随机
+      if (vrng() < 0.72) {
+        const s = 0.055 + vrng() * 0.035;
+        const g = new three.ConeGeometry(s, s * 1.9, 3);
+        FC.place(g, px, py, pz, 1, vrng() * 6.28, vrng() * 0.5);
+        FC.tintGeo(g, leafHex[(vrng() * leafHex.length) | 0]);
+        vines.push(g);
+      }
+      // 花：绳上每隔几段开一朵
+      if (i % 4 === 1) {
+        const rs = 0.036 + vrng() * 0.022;
+        const b = new three.IcosahedronGeometry(rs, 0);
+        FC.place(b, px, py + 0.012, pz, 1, vrng() * 6.28);
+        FC.tintGeo(b, bloomHex[(vrng() * bloomHex.length) | 0]);
+        blooms.push(b);
+      }
+    }
+    // 绳头收尾：一小簇叶
+    for (let k = 0; k < 3; k++) {
+      const s = 0.06 + vrng() * 0.03;
+      const g = new three.ConeGeometry(s, s * 2.0, 3);
+      FC.place(g, bx + (vrng() - .5) * 0.10, by - 0.04 - k * 0.03, bz + (vrng() - .5) * 0.10,
+               1, vrng() * 6.28, vrng() * 0.6);
+      FC.tintGeo(g, leafHex[(vrng() * leafHex.length) | 0]);
+      vines.push(g);
+    }
+  });
+
+  /* 坐板两侧下垂的两缕花藤（从板角垂到地面附近） */
+  [-1, 1].forEach(sgn => {
+    const ex = W_(sgn * (seatW / 2 + 0.10), 0);
+    const dropY = seatY - 0.42;
+    for (let i = 0; i < 7; i++) {
+      const t = i / 6;
+      const g = new three.ConeGeometry(0.05 + vrng() * 0.03, 0.16, 3);
+      FC.place(g, ex[0] + (vrng() - .5) * 0.07, seatY - t * 0.42, ex[1] + (vrng() - .5) * 0.07,
+               1, vrng() * 6.28, vrng() * 0.7);
+      FC.tintGeo(g, leafHex[(vrng() * leafHex.length) | 0]);
+      vines.push(g);
+      if (i === 2 || i === 5) {
+        const b = new three.IcosahedronGeometry(0.04 + vrng() * 0.02, 0);
+        FC.place(b, ex[0] + (vrng() - .5) * 0.09, seatY - t * 0.42 - 0.04, ex[1] + (vrng() - .5) * 0.09,
+                 1, vrng() * 6.28);
+        FC.tintGeo(b, bloomHex[(vrng() * bloomHex.length) | 0]);
+        blooms.push(b);
+      }
+    }
+  });
+
+  /* ⚠️ 花藤/花必须用**专用材质**：FC.matVertex 是按参数缓存的，
+     {rough:.92} 与秋千坐板是同一个材质对象，若在它上面注入季节染色，
+     会连带把坐板的颜色也按季节改掉。这里直接 new 出独立材质。 */
+  const vineMat = new FC.THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: .92, metalness: 0
+  });
+  const bloomMat = new FC.THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: .78, metalness: 0
+  });
+  const mv = new three.Mesh(FC.mergeGeos(vines), vineMat);
+  mv.castShadow = true;
+  this.group.add(mv);
+  const mb = new three.Mesh(FC.mergeGeos(blooms), bloomMat);
+  mb.castShadow = true;
+  this.group.add(mb);
+  // 花与叶共享季节染色（离地较高，用 leaf / flower 通道）
+  FC.applySeason(vineMat, 'leaf');
+  FC.applySeason(bloomMat, 'flower');
+
+  /* ⚠️ 秋千坐板**固定不动**：早先版本让坐板极轻微地上下摆动，
+     但用户明确要求"不要一直上上下下的动来动去，固定住"。
+     所以这里不再注册任何摆动动画，只保留静态造型。 */
   this.swingInfo = { x: S.x, z: S.z, seatY, ry: S.ry, baseY };
-  this.swingSeat = mp;
-  this.swingBaseSeatY = seatY;
+  this.swingVines = mv;
 };
 
 /* ============================================================
@@ -1473,6 +1692,18 @@ FC.Terrain.prototype.update = function (dt, env) {
     }
   }
 
+  /* --- 井水：涟漪 + 跟随天色/天气 --- */
+  if (this.wellWaterMat) {
+    const u = this.wellWaterMat.uniforms;
+    u.uTime.value = this.time;
+    u.uRain.value = env.cur.rain;
+    u.uSun.value = day;
+    u.uSky.value.copy(env.cur.skyMid);
+    // 井水不见天光，白天也只亮一档；夜里压得很深
+    u.uLite.value.set('#27585c').multiplyScalar(FC.lerp(0.34, 1.0, day));
+    u.uDeep.value.set('#0e2a2c').multiplyScalar(FC.lerp(0.42, 1.0, day));
+  }
+
   /* --- 水井辘轳：慢慢转，吊桶随绳上下（像是刚有人打过水） --- */
   if (this.wellAxis && this.wellRope) {
     const t = this.time;
@@ -1486,10 +1717,7 @@ FC.Terrain.prototype.update = function (dt, env) {
     }
   }
 
-  /* --- 秋千：极轻微的摆动（无风也在动一点点，说明"有人常来") --- */
-  if (this.swingSeat) {
-    const s = Math.sin(this.time * 0.62) * 0.035 + Math.sin(this.time * 1.31) * 0.012;
-    this.swingSeat.rotation.z = s;
-    this.swingSeat.position.y = this.swingBaseSeatY + Math.abs(s) * 0.10;
-  }
+  /* --- 秋千：固定不动 ---
+     ⚠️ 早先版本让坐板轻微上下摆动，用户明确要求"固定住"，
+        所以这里不再做任何动画，秋千保持静止。 */
 };

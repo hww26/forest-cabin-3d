@@ -170,11 +170,32 @@
     seasonEl.appendChild(b);
   });
 
+  /* 换季后重建收集面板 / 刷新高亮 —— 真正的实现放在 ④d（那里才有 cList），
+     这里先用一个可变钩子。 */
+  let onSeasonStoryChanged = null;
+
   function setSeason(id) {
     currentSeason = id;
     const S = seasons.setSeason(id);
     if (!S) return;
     seasonEl.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+
+    /* ⚠️ 换季 = 换故事：每季有**独立的一条线索链 + 七段独立文案**。
+       旧物实体位置不变，但寻找顺序与文字全部换掉，并让已找到的旧物归位。 */
+    if (mystery) {
+      const had = mystery.count;
+      mystery.applySeason(id);
+      mystery.reset();
+      // 收集面板：按新季节的顺序重建槽位，全部退回"未找到"
+      if (onSeasonStoryChanged) onSeasonStoryChanged();
+      // 换季提示写成"这一季的故事"，而不是干巴巴的"已切换"
+      const sub = mystery.seasonDef ? mystery.seasonDef.sub : '';
+      const head = '「' + S.name + (sub ? ' · ' + sub : '') + '」';
+      FC.toast(head + ' ' +
+        (mystery.prologue() || '新的线索链开始了') +
+        (had ? '（旧物已归位）' : ''));
+      return;
+    }
     FC.toast('已切换到「' + S.name + '」');
   }
 
@@ -217,14 +238,22 @@
   const cLead = document.getElementById('cLead');
   document.getElementById('cTotal').textContent = mystery.total;
 
-  FC.MYSTERIES.forEach(d => {
-    const el = document.createElement('div');
-    el.className = 'c-slot';
-    el.dataset.id = d.id;
-    el.title = d.placeName + '（' + d.name + '）';
-    el.textContent = '?';
-    cList.appendChild(el);
-  });
+  /* 槽位按"本季的寻找顺序"排布 —— 从左到右就是这一季的推进顺序。
+     ⚠️ 每季 order 不同，所以换季要重建（而不是只改高亮）。 */
+  function buildCollectSlots(order) {
+    cList.innerHTML = '';
+    order.forEach(id => {
+      const d = FC.MYSTERY_ARK.find(m => m.id === id);
+      if (!d) return;
+      const el = document.createElement('div');
+      el.className = 'c-slot';
+      el.dataset.id = d.id;
+      el.title = d.placeName + '（' + d.name + '）';
+      el.textContent = '?';
+      cList.appendChild(el);
+    });
+  }
+  buildCollectSlots(mystery.seasonDef ? mystery.seasonDef.order : FC.MYSTERIES.map(d => d.id));
 
   function syncCollectUI() {
     cFound.textContent = mystery.count;
@@ -248,6 +277,12 @@
       b.classList.toggle('lead', !!hasLead);
     });
   }
+
+  /* 换季回调：按新季节的 order 重建槽位并刷新 */
+  onSeasonStoryChanged = function () {
+    buildCollectSlots(mystery.seasonDef ? mystery.seasonDef.order : []);
+    syncCollectUI();
+  };
   syncCollectUI();
 
   /* ---------- 故事弹窗（含线索 → 传送） ---------- */
@@ -258,7 +293,15 @@
   function showStory(def, count, total, next) {
     document.getElementById('stIcon').textContent = def.icon;
     document.getElementById('stTitle').textContent = def.title;
-    document.getElementById('stText').textContent = def.text;
+    // ⚠️ 文案取自"本季"（四季各一套），不是实体表里那份固定的
+    document.getElementById('stText').textContent = mystery.textFor(def.id) || def.text || '';
+    // 痕迹旁注：这件旧物上留下的具体磨损（本季专属）
+    const noteEl = document.getElementById('stNote');
+    const note = mystery.noteFor(def.id);
+    if (noteEl) {
+      noteEl.textContent = note || '';
+      noteEl.classList.toggle('show', !!note);
+    }
     document.getElementById('stCount').innerHTML =
       '已寻回 <b>' + count + '</b> / ' + total;
 
@@ -293,8 +336,13 @@
 
   const endingEl = document.getElementById('ending');
   function showEnding() {
-    document.getElementById('enTitle').textContent = FC.MYSTERY_ENDING.title;
-    document.getElementById('enText').textContent = FC.MYSTERY_ENDING.text;
+    // ⚠️ 结局也随季节变：春的结局是"等"，冬的结局是"走了"
+    const e = mystery.ending();
+    document.getElementById('enTitle').textContent = e.title || e.headline || '';
+    document.getElementById('enText').textContent = e.text;
+    const sg = document.getElementById('enSign');
+    if (sg) sg.textContent = '— 林间小屋 · ' +
+      (mystery.seasonDef ? mystery.seasonDef.label + '的旧物' : '全部旧物') + '已寻回 —';
     endingEl.classList.add('show');
   }
   document.getElementById('enClose').addEventListener('click', () => endingEl.classList.remove('show'));
@@ -909,6 +957,7 @@
     setHour: h => { dayTime.seek(h); dayClock.textContent = dayTime.clock(); dayRange.value = String(Math.round(dayTime.hour * 60)); },
     setLamp: v => { lampOn = v; userTouchedLamp = true; syncLampUI(); },
     touch: id => touchObject(id),
+    showStory: (def, c, t, next) => showStory(def, c, t, next),
     openCard: () => openPostcard(),
     goTo: id => goTo(id),
     placeView: id => placeView(id),
